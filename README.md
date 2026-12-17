@@ -2,7 +2,7 @@
 
 The NixOS service connects a linked WhatsApp device to the private [WhatsApp plugin](https://chatgpt.com/settings/plugins-settings) with the green [icon](WhatsApp.png). The older **WhatsApp Demo** plugin shares this same live account. In live mode the plugin reads real conversations and can make changes. Local stdio and `--eval` use a separate synthetic fixture.
 
-[Message watches](PUSH.md) · [New tools and examples](FEATURES.md) · [Setup and controls](DEPLOYMENT.md) · [Monitoring](MONITORING.md) · [Architecture](PLAN.md) · [Test record](TESTS.md) · [Version history](HISTORY.md)
+[Message watches](PUSH.md) · [New tools and examples](FEATURES.md) · [Setup and controls](DEPLOYMENT.md) · [Monitoring](MONITORING.md) · [Architecture](PLAN.md) · [Test record](TESTS.md) · [Version history](HISTORY.md) · [MIT License](LICENSE)
 
 ## New messages in Dot
 
