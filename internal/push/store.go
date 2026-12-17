@@ -42,20 +42,44 @@ CREATE VIEW IF NOT EXISTS push_allowed AS
  SELECT c.id,c.type,coalesce(s.muted_until,0) muted
  FROM chats c LEFT JOIN chat_state s ON c.id=s.chat
  WHERE c.deny=0 AND c.id<>'self' AND coalesce(s.archived,0)=0;
-CREATE VIEW IF NOT EXISTS push_visible AS
- SELECT f.seq,f.token,f.record,f.arrived,f.batch,a.muted
+`
+
+// Upgrade the original 0.6 schema in a single transaction. Existing
+// subscriptions and batches keep their empty bucket and original policy.
+// Inbox bursts use the opaque chat ID. Ordinary groups share one bucket.
+const inboxMigration = `
+ALTER TABLE push_ref ADD COLUMN bucket TEXT NOT NULL DEFAULT '';
+ALTER TABLE push_ref ADD COLUMN mentioned INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE push_ref ADD COLUMN replied INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE push_batch ADD COLUMN bucket TEXT NOT NULL DEFAULT '';
+DROP INDEX IF EXISTS push_pending;
+CREATE UNIQUE INDEX push_pending ON push_batch(token,bucket) WHERE status='pending';
+CREATE INDEX push_budget ON push_batch(token,bucket,sealed);
+CREATE INDEX push_waiting ON push_ref(token,bucket,arrived) WHERE batch IS NULL;
+
+DROP VIEW IF EXISTS push_visible;
+CREATE VIEW push_visible AS
+ SELECT f.seq,f.token,f.record,f.arrived,f.batch,f.bucket,f.mentioned,f.replied,
+ CASE WHEN w.mode='inbox' THEN 0 ELSE coalesce(s.muted_until,0) END muted
  FROM push_ref f JOIN records r ON r.id=f.record
- JOIN push_allowed a ON a.id=r.chat JOIN push_watch w ON w.token=f.token
- WHERE r.mine=0 AND r.kind<>'reaction'
- AND (w.chat=r.chat OR (w.mode='hourly' AND a.type='direct'));
-CREATE TRIGGER IF NOT EXISTS push_hide AFTER UPDATE OF archived,muted_until ON chat_state
+ JOIN chats c ON c.id=r.chat JOIN push_watch w ON w.token=f.token
+ LEFT JOIN chat_state s ON s.chat=c.id
+ WHERE r.mine=0 AND r.kind<>'reaction' AND c.deny=0 AND c.id<>'self'
+ AND ((w.mode='inbox' AND c.type IN ('direct','group') AND
+       (f.bucket=c.id OR (f.bucket='groups' AND c.type='group')))
+   OR (f.bucket='' AND coalesce(s.archived,0)=0 AND
+       (w.chat=r.chat OR (w.mode='hourly' AND c.type='direct'))));
+DROP TRIGGER IF EXISTS push_hide;
+CREATE TRIGGER push_hide AFTER UPDATE OF archived,muted_until ON chat_state
  WHEN (new.archived=1 OR new.muted_until>unixepoch())
  AND (old.archived<>new.archived OR old.muted_until<>new.muted_until)
  AND EXISTS(SELECT 1 FROM push_ref) BEGIN
- DELETE FROM push_ref WHERE record IN (SELECT id FROM records WHERE chat=new.chat);
+ DELETE FROM push_ref WHERE bucket='' AND record IN (SELECT id FROM records WHERE chat=new.chat);
 END;
-CREATE TRIGGER IF NOT EXISTS push_locked AFTER UPDATE OF deny ON chats WHEN new.deny=1 BEGIN
+DROP TRIGGER IF EXISTS push_locked;
+CREATE TRIGGER push_locked AFTER UPDATE OF deny ON chats WHEN new.deny=1 BEGIN
  DELETE FROM push_watch WHERE chat=new.id;
+ DELETE FROM push_ref WHERE record IN (SELECT id FROM records WHERE chat=new.id);
 END;
 `
 
@@ -77,6 +101,15 @@ func Open(ctx context.Context, db *sql.DB, now func() time.Time) (*Store, error)
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, schema); err != nil {
 		return nil, err
+	}
+	var migrated bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('push_ref') WHERE name='bucket')").Scan(&migrated); err != nil {
+		return nil, err
+	}
+	if !migrated {
+		if _, err = tx.ExecContext(ctx, inboxMigration); err != nil {
+			return nil, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
@@ -120,10 +153,41 @@ func (s *Store) Enqueue(tx *sql.Tx, chat, mid string, mentioned bool) (bool, err
 	now := s.now()
 	// Most incoming messages have no matching watch. Skip the routing
 	// queries in the common idle case.
-	var match bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM push_watch WHERE consumed=0 AND expires>? AND (chat=? OR mode='hourly'))", now.UnixMilli(), chat).Scan(&match); err != nil || !match {
+	var scoped, inbox bool
+	if err := tx.QueryRow(`SELECT
+ EXISTS(SELECT 1 FROM push_watch WHERE consumed=0 AND expires>? AND (chat=? OR mode='hourly')),
+ EXISTS(SELECT 1 FROM push_watch WHERE expires>? AND mode='inbox')`, now.UnixMilli(), chat, now.UnixMilli()).Scan(&scoped, &inbox); err != nil {
 		return false, err
 	}
+	// Each explicit subscription is independent. A more focused watch must
+	// never steal a DM or a group reply from the whole-inbox task.
+	var added bool
+	if scoped {
+		var err error
+		if added, err = enqueueScoped(tx, chat, mid, mentioned, now); err != nil {
+			return false, err
+		}
+	}
+	if !inbox {
+		return added, nil
+	}
+	res, err := tx.Exec(`INSERT INTO push_ref(token,record,arrived,bucket,mentioned,replied)
+ SELECT w.token,r.id,?,
+ CASE WHEN c.type='direct' OR ? OR parent.id IS NOT NULL THEN r.chat ELSE 'groups' END,
+ ?,parent.id IS NOT NULL
+ FROM records r JOIN chats c ON c.id=r.chat JOIN push_watch w ON w.mode='inbox'
+ LEFT JOIN records parent ON parent.chat=r.chat AND parent.mid=r.ref AND parent.mine=1 AND parent.kind<>'reaction'
+ WHERE r.chat=? AND r.mid=? AND r.mine=0 AND r.revision=0 AND r.kind<>'reaction'
+ AND c.deny=0 AND c.id<>'self' AND c.type IN ('direct','group') AND w.expires>?
+ ON CONFLICT(token,record) DO NOTHING`, now.UnixMilli(), mentioned, mentioned, chat, mid, now.UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return added || n > 0, err
+}
+
+func enqueueScoped(tx *sql.Tx, chat, mid string, mentioned bool, now time.Time) (bool, error) {
 	res, err := tx.Exec(`INSERT INTO push_ref(token,record,arrived)
  SELECT w.token,r.id,? FROM records r JOIN push_allowed a ON a.id=r.chat
  JOIN push_watch w ON w.chat=r.chat
@@ -172,7 +236,7 @@ func (s *Store) Register(ctx context.Context, r Request, validateOnly bool) erro
 	}
 	defer tx.Rollback()
 	f := r.Filter
-	if f.Mode != "hourly" {
+	if !f.accountWide() {
 		var kind string
 		err = tx.QueryRowContext(ctx, `SELECT type FROM push_allowed WHERE id=? AND muted<=?`, f.Chat, now.Unix()).Scan(&kind)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -320,6 +384,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	var v Stats
 	err := s.db.QueryRowContext(ctx, `SELECT
  (SELECT count(*) FROM push_watch WHERE expires>?),
+ (SELECT count(*) FROM push_watch WHERE mode='inbox' AND expires>?),
  (SELECT count(*) FROM push_watch WHERE consumed=1 AND expires>?),
  (SELECT count(*) FROM push_ref f LEFT JOIN push_batch b ON f.batch=b.id WHERE f.batch IS NULL OR b.status='pending'),
  count(*) FILTER(WHERE status='accepted'),
@@ -327,7 +392,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
  count(*) FILTER(WHERE status='pending' AND attempts>1),
  count(*) FILTER(WHERE status='failed'),
  (SELECT max(0,(?-coalesce(min(f.arrived),?))/1000) FROM push_ref f LEFT JOIN push_batch b ON b.id=f.batch WHERE f.batch IS NULL OR b.status='pending'),
- (SELECT expired FROM push_counter WHERE id=1) FROM push_batch`, now, now, now, now).
-		Scan(&v.Watches, &v.Settled, &v.Pending, &v.Accepted, &v.Unread, &v.Retrying, &v.Failed, &v.Oldest, &v.Expired)
+ (SELECT expired FROM push_counter WHERE id=1) FROM push_batch`, now, now, now, now, now).
+		Scan(&v.Watches, &v.InboxWatches, &v.Settled, &v.Pending, &v.Accepted, &v.Unread, &v.Retrying, &v.Failed, &v.Oldest, &v.Expired)
 	return v, err
 }

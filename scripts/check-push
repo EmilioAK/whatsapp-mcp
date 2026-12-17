@@ -31,18 +31,18 @@ printf '%s\n' '{"jsonrpc":"2.0","id":11,"method":"server/discover","params":{"_m
 printf '%s\n' '{"jsonrpc":"2.0","id":12,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}' |
   "${broker[@]}" -H 'Mcp-Protocol-Version: 2026-07-28' -H 'Mcp-Method: events/list' --data-binary @- http://localhost/mcp |
   jq -e '.result | .resultType=="complete" and (.events|map(.name)|sort)==["whatsapp.health_changed","whatsapp.messages_ready"] and
-    any(.events[]; .name=="whatsapp.messages_ready" and (.inputSchema.properties.mode.enum|sort)==["burst","group","hourly","next","reply"] and
+    any(.events[]; .name=="whatsapp.messages_ready" and (.inputSchema.properties.mode.enum|sort)==["burst","group","hourly","inbox","next","reply"] and
     .delivery==["webhook"] and (.payloadSchema.properties|keys)==["batchId","count"] and .payloadSchema.additionalProperties==false)' >/dev/null
 printf '%s\n' '{"jsonrpc":"2.0","id":13,"method":"events/subscribe","params":{"name":"whatsapp.messages_ready","arguments":{},"delivery":{"mode":"webhook"}}}' |
   request | jq -e '.error.code==-32602 and .error.data.reason=="invalid_message_watch"' >/dev/null
-echo 'PASS MCP 2.0 discovery, five watch modes and refusal of implicit inbox access'
+echo 'PASS MCP 2.0 discovery, six watch modes and refusal of implicit inbox access'
 printf '%s\n' '{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"read_message_batch","arguments":{"batchId":"evt_0000000000000000000000000000000000000000"}}}' |
   request | jq -e '.result.isError and .result.structuredContent==null' >/dev/null
 printf '%s\n' '{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"health","arguments":{}}}' |
   request | jq -e '.result.structuredContent | select(.status=="healthy" and .phone.messagePush!=null and .events.messageDeliveryReady and .eventsReady and .brokerReady and .tunnelReady) | {mcpVersion,status,healthSubscriptions:.events.subscriptions,messageSubscriptions:.events.messageSubscriptions,messagePush:.phone.messagePush}'
-# Only validate the shape of an opt-in digest. The validate route always
+# Only validate the shape of a whole-inbox subscription. The validate route always
 # rolls back its transaction and never starts a delivery worker.
-jq -cn '{token:("watch_"+("0"*40)),filter:{mode:"hourly"},expires:((now+3600)*1000|floor)}' |
+jq -cn '{token:("watch_"+("0"*40)),filter:{mode:"inbox"},expires:((now+3600)*1000|floor)}' |
   sudo -n -u wa-events -g wa-demo -- "$curl_path" --noproxy '*' -fsS --max-time 5 --unix-socket "$control" -H 'Content-Type: application/json' \
     --data-binary @- http://localhost/validate | jq -e '.status=="ok" and (keys==["status"])' >/dev/null
 echo 'PASS live device validation and unknown batch refusal'

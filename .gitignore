@@ -4,3 +4,27 @@
 *.db-*
 *.sqlite*
 *.env
+
+# Local builds and test caches
+/result-*
+/.ruff_cache/
+__pycache__/
+*.pyc
+*.log
+
+# Local credentials, exports and runtime state
+.env.*
+!.env.example
+*.env.*
+!*.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.session
+*.db3
+*.db3-*
+/credentials/
+/secrets/
+/state/
+/backups/

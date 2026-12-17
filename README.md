@@ -2,11 +2,11 @@
 
 The NixOS service connects a linked WhatsApp device to the private [WhatsApp plugin](https://chatgpt.com/settings/plugins-settings) with the green [icon](WhatsApp.png). The older **WhatsApp Demo** plugin shares this same live account. In live mode the plugin reads real conversations and can make changes. Local stdio and `--eval` use a separate synthetic fixture.
 
-[Message watches](PUSH.md) · [New tools and examples](FEATURES.md) · [Setup and controls](DEPLOYMENT.md) · [Monitoring](MONITORING.md) · [Architecture](PLAN.md) · [Test record](TESTS.md)
+[Message watches](PUSH.md) · [New tools and examples](FEATURES.md) · [Setup and controls](DEPLOYMENT.md) · [Monitoring](MONITORING.md) · [Architecture](PLAN.md) · [Test record](TESTS.md) · [Version history](HISTORY.md)
 
 ## New messages in Dot
 
-Open [WhatsApp settings](https://chatgpt.com/settings/plugins-settings) and choose **Refresh tools**. In a cloud chat or Dot, specify the conversation and the result you want. For example, “Watch my direct WhatsApp chat with [name] until Friday evening. Read new batches. Notify me here if our meeting time changes. Don’t send anything.”
+Open [WhatsApp settings](https://chatgpt.com/settings/plugins-settings) and choose **Refresh tools**. For continuous triage ask Dot to subscribe to `whatsapp.messages_ready` with `{"mode":"inbox"}`. This covers all eligible direct and group chats, including muted and archived chats. Dot decides which updates deserve an alert. See the [activation prompt and checks](PUSH.md#start-continuous-inbox-triage).
 
 The server waits for matching incoming messages. It sends a signed batch ID and count. The read-only `read_message_batch` tool can then fetch those messages. Installing the feature starts no watches. See [message watches and limits](PUSH.md).
 

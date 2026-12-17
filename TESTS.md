@@ -1,5 +1,16 @@
 # Code Mode test record
 
+## December 17, 2026 · 0.7.0
+
+`WA_TEST_MEMORY=1 ./scripts/check` passed Go module verification, vet, 62 top-level tests and 53 subtests. The optional external voice API fixture test skipped because its audio clips were absent. All ten tested command and internal packages passed the race detector. The NixOS package tests passed.
+
+- New synthetic tests covered muted and archived direct and group chats, changes during a pending burst, mentions, same-chat quotes, unrelated groups, overlapping watch scopes, digest boundaries, per-chat budgets and retries. They also checked that a lock or deletion cuts off access. Captions and existing voice transcripts stayed bounded and their continuation tokens respected revisions.
+- An upgrade test reopened a 0.6 lease twice and verified that an outstanding retry retained its batch identity, count and attempt number. The live migration was rehearsed on a protected copy, including private routing checks after simulated mute, archive and lock changes. The live index passed integrity and foreign-key checks after activation. The temporary backup was removed.
+- `./scripts/check-inbox` exercised registration, real-time batching and a signed callback for seven synthetic messages in a muted and archived chat. Two runs delivered one notice each after 30.05 and 30.01 seconds. The MCP client read six items and then one. Reads failed after cancellation. No real messages went to the test receiver.
+- NixOS generation 16 is active and selected for boot. `./scripts/check-service --features` and `./scripts/check-push` passed. The actual plugin returned healthy 0.7.0 status and ran a constant read with zero rows. The transport temporarily missed keepalives and recovered without a service restart. The independent outage subscription survived the change.
+
+After the plugin refresh, ChatGPT discovered the new tools and events. On 17 December the server verified the signed callback for one whole-inbox subscription. Both the local and remote health reports showed `phone.messagePush.inboxWatches` equal to 1. See [message watches](PUSH.md#start-continuous-inbox-triage) for delivery and read checks.
+
 ## December 17, 2026 · 0.6.0
 
 `WA_TEST_MEMORY=1 ./scripts/check` passed module verification, Go vet, 57 top-level tests and 48 subtests, including the Linux sandbox and its memory cap. The optional external voice API fixture test `TestSyntheticCodex` skipped because its audio clips were absent. The race detector passed all ten tested command and internal packages. The NixOS package checks passed.

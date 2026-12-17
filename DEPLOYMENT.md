@@ -63,6 +63,10 @@ The broker has a dedicated lingering systemd user manager for launching the sand
 
 ## Check the connection
 
+Version 0.7 adds `inbox` to the existing `whatsapp.messages_ready` event. Rescan the plugin even if the event name was already visible. The client must register a watch with the new argument. `health.phone.messagePush.inboxWatches` counts this scope. The original outage subscription is independent. See [setting up Dot](PUSH.md#start-continuous-inbox-triage).
+
+The device upgrades the notification tables in one transaction on startup. A pre-existing chat or hourly watch keeps its filters and pending delivery state. When downgrading, cancel whole-inbox watches in Dot first. Version 0.6 cannot manage their arguments.
+
 From this project directory on the VPS, run the following in a normal login session.
 
 ```bash

@@ -14,7 +14,7 @@ Use the green WhatsApp plugin in a new chat. If the batch reader or either event
 | `list_schedules` | Inspect the queue, recent history and issues |
 | `health` | Operational status without conversation contents |
 
-The plugin also advertises `whatsapp.health_changed` and `whatsapp.messages_ready`. The latter supports an exact DM, a one-time next message, a quoted reply, group mentions and replies, or an explicitly requested hourly DM digest. [Choose a watch](PUSH.md).
+The plugin also advertises `whatsapp.health_changed` and `whatsapp.messages_ready`. A single `inbox` watch covers direct and group chats including muted and archived chats. The other five modes cover an exact DM, a one-time next message, a quoted reply, group mentions and replies, or an hourly DM digest. [Choose a watch](PUSH.md).
 
 ## Find a document
 

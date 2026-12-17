@@ -25,7 +25,7 @@ button{border:0;border-radius:12px;width:100%;padding:14px;background:#09694f;co
 <div id="queues" hidden>
 <b>Voice notes</b>
 <div id="voice"></div>
-<div id="push" hidden><b>Message watches</b><div id="pushStats"></div></div>
+<div id="push" hidden><b>Message watches</b><div id="pushStats"></div><small id="inboxState"></small></div>
 <p id="queueIssue" hidden></p>
 </div>
 <p id="state" aria-live="polite"></p>
@@ -62,6 +62,7 @@ async function refresh(){
   if(inbox){
    const active=inbox.watches-(inbox.consumedOneShots??0);
    el('pushStats').textContent=[s.paused?'Paused':active+' active',inbox.pendingMessages+' pending',inbox.acceptedBatches+' batches received in 24h'].join(' · ');
+   el('inboxState').textContent=!inbox.inboxWatches?'Whole inbox off':s.paused?'Whole inbox paused':'Whole inbox on, including muted and archived chats';
    if(inbox.failedBatches)issues.push('Failed message notifications in 24h · '+inbox.failedBatches);
   }
   if(s.voiceIssue)issues.push('Voice processing needs attention ('+s.voiceIssue+').');

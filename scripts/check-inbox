@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Real timer, synthetic device, private test sockets and in-memory receiver.
+# The overlay exposes the event registry factory to this test build only.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if ! command -v go >/dev/null; then
+  exec nix shell nixpkgs#go -c bash "$PWD/scripts/check-inbox"
+fi
+export CGO_ENABLED=0 GOTOOLCHAIN=local
+overlay=$(mktemp)
+trap 'rm -f -- "$overlay"' EXIT
+jq -cn --arg root "$PWD" '{
+  Replace:{
+    ($root+"/internal/alerts/fixture.go"): ($root+"/scripts/testdata/inbox/fixture.go"),
+    ($root+"/cmd/wa-demo/e2e_test.go"): ($root+"/scripts/testdata/inbox/e2e_test.go")
+  }
+}' >"$overlay"
+go test -count=1 -overlay "$overlay" -v -run '^TestInboxFullRoundtrip$' ./cmd/wa-demo

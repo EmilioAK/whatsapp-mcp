@@ -61,6 +61,8 @@ The outbox stores encrypted file data and schedule content separately from the q
 
 ## 7 · Message events
 
+One `inbox` subscription includes direct and group messages regardless of mute or archive state. The device stores an opaque chat ID for each fast burst and uses one shared group queue for the remaining ten-minute digests. The next local deadline is the earliest across the queues. Each fast chat has its own delivery budget. A pending retry prevents reordering in its queue while other queues continue. The event worker sees only the batch ID, timestamp, count and attempt. The authenticated reader resolves current chat flags and bounded context. Dot decides what matters.
+
 For an explicit [watch](PUSH.md), the device process inserts a reference in the same SQLite transaction as the first eligible inbound record. An in-process wake after commit releases the delivery worker's local wait. The queue retains only references and delivery state. The original archive remains the source for edits and deletions. The worker seals a batch when its timer or match is due, freezes its count, and leases an attempt. A bounded retry has the same body and event ID.
 
 The callback worker owns separate private health and message registries. It can use the dedicated systemd Unix socket for validation, registration, reconciliation and delivery metadata. The broker reads a batch over the existing device bridge and checks that its lease still exists in the callback registry. The JavaScript sandbox has no new API or direct socket. The backend treats the personal tunnel as a single principal.

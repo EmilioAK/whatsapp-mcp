@@ -32,6 +32,7 @@ Run `./scripts/check-push` for a connected, unpaused device. It checks private s
 | Health field | Interpretation |
 | --- | --- |
 | `events.subscriptions` | Active outage subscriptions only. A message watch cannot hide a missing outage subscription. |
+| `phone.messagePush.inboxWatches` | Whole-inbox leases. Expect one when Dot is subscribed once. Zero means no active whole-inbox lease. More than one may cause duplicate triage. Check for a pause separately. |
 | `events.messageSubscriptions` and `phone.messagePush.watches` | Unexpired message leases at the callback worker and device. Allow a minute after changes for reconciliation. Subtract `consumedOneShots` to count watches still accepting messages. |
 | `events.messageDeliveryReady` | The event worker reconciled with the device's private socket. This does not test the external callback. |
 | `phone.messagePush.pendingMessages` and `oldestPendingSeconds` | Outstanding references and age. An hourly digest may wait for the next hour. A busy chat may wait up to the rate limit. |
@@ -40,6 +41,8 @@ Run `./scripts/check-push` for a connected, unpaused device. It checks private s
 | `events.lastMessageDelivery` and `lastMessageFailure` | Last acceptance and last failed attempt or lost device scope. Missing timestamps mean no such observation has been recorded. |
 
 For `message_push_unavailable`, check `wa-sync.socket`, `wa-sync.service` and `wa-events.service`. A task with accepted, unread batches may need a plugin rescan or a check of its tool permissions. See [delivery behavior](PUSH.md). Keep registry contents and URLs out of logs.
+
+Run `./scripts/check-inbox` to test the complete 30-second burst path separately. It uses a synthetic muted, archived chat and an in-memory receiver. It verifies the signature, pagination, cancellation and access refusal through MCP. No live subscription is involved. `./scripts/tunnel-status` counts remote event discovery, subscription and cancellation requests since tunnel startup. HTTP transport counts alone do not prove a successful subscription.
 
 ## Dot tasks
 

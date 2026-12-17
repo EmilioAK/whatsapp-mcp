@@ -71,14 +71,38 @@ func (s *Store) Read(ctx context.Context, in ReadInput) (Page, string, error) {
 	if err != nil {
 		return empty, "", err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT f.seq,r.id,r.chat,r.sent,r.kind,r.revision,
- CASE WHEN r.kind='text' THEN substr(r.body,?,?) ELSE '' END,
- r.kind='text' AND length(r.body)>?
+	// Scope first. Only the inbox mode gets chat context, captions, poll
+	// questions and already available voice transcripts. This path never
+	// requests media, runs transcription, or fetches adjacent messages.
+	rows, err := tx.QueryContext(ctx, `WITH items AS (
+ SELECT f.seq,r.id,r.chat,r.sent,r.kind,r.sender,f.bucket<>'' inbox,f.mentioned,f.replied,
+ CASE WHEN v.state='done' THEN -v.updated-1 ELSE r.revision END revision,
+ CASE WHEN r.kind='text' THEN 'text'
+      WHEN f.bucket='' THEN ''
+      WHEN r.kind='poll' THEN 'poll'
+      WHEN r.kind IN ('image','video','document') AND r.body<>'['||r.kind||']' THEN 'caption'
+      WHEN v.state='done' THEN 'machineTranscript' ELSE '' END source,
+ CASE WHEN v.state='done' THEN v.transcript ELSE r.body END body
  FROM push_visible f JOIN records r ON r.id=f.record
+ LEFT JOIN voice_notes v ON f.bucket<>'' AND r.kind='audio' AND v.record=r.id
  WHERE f.batch=? AND f.token=? AND f.muted<=?
- AND ((?=0 AND f.seq>?) OR (?>0 AND f.seq=? AND r.kind='text' AND r.revision=?))
- ORDER BY f.seq LIMIT ?`,
-		c.offset+1, textLimit, c.offset+textLimit, in.BatchID, token, now.Unix(), c.offset, c.seq, c.offset, c.seq, c.revision, pageSize+1)
+ AND ((?=0 AND f.seq>?) OR (?>0 AND f.seq=?))
+ ORDER BY f.seq LIMIT ?)
+ SELECT i.seq,i.id,i.chat,i.sent,i.kind,i.revision,
+ CASE WHEN i.source<>'' THEN substr(i.body,?,?) ELSE '' END,
+ i.source<>'' AND length(i.body)>?, i.inbox,i.source,
+ coalesce(a.type,''),substr(coalesce(a.name,''),1,96),substr(coalesce(n.value,''),1,96),
+ coalesce(st.muted_until,0)>?,coalesce(st.archived,0),i.mentioned,i.replied,
+ i.inbox AND EXISTS(SELECT 1 FROM records later WHERE later.chat=i.chat AND later.mine=1 AND later.kind<>'reaction'
+   AND later.sent>=i.sent AND (later.sent>i.sent OR later.id>i.id))
+ FROM items i
+ LEFT JOIN chats a ON i.inbox AND a.id=i.chat
+ LEFT JOIN chat_state st ON i.inbox AND st.chat=i.chat
+ LEFT JOIN names n ON a.type='group' AND n.addr=i.sender
+ WHERE ?=0 OR (i.source<>'' AND i.revision=?)
+ ORDER BY i.seq`,
+		in.BatchID, token, now.Unix(), c.offset, c.seq, c.offset, c.seq, pageSize+1,
+		c.offset+1, textLimit, c.offset+textLimit, now.Unix(), c.offset, c.revision)
 	if err != nil {
 		return empty, "", err
 	}
@@ -92,9 +116,15 @@ func (s *Store) Read(ctx context.Context, in ReadInput) (Page, string, error) {
 		}
 		var item Item
 		var revision int64
-		var clipped bool
-		if err = rows.Scan(&last, &item.ID, &item.Chat, &item.At, &item.Kind, &revision, &item.Text, &clipped); err != nil {
+		var clipped, inbox bool
+		var details InboxContext
+		if err = rows.Scan(&last, &item.ID, &item.Chat, &item.At, &item.Kind, &revision, &item.Text, &clipped, &inbox,
+			&details.TextSource, &details.ChatType, &details.ChatName, &details.Sender, &details.Muted, &details.Archived,
+			&details.MentionsYou, &details.RepliesToYou, &details.YouSentSince); err != nil {
 			return empty, "", err
+		}
+		if inbox {
+			item.Context = &details
 		}
 		if clipped {
 			item.MoreText = cursor{last, c.offset + textLimit, revision}.encode(token, in.BatchID)

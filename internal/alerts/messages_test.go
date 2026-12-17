@@ -43,6 +43,11 @@ func unixTest(t *testing.T, handler http.Handler) string {
 	return address
 }
 func TestMessageEventLifecycle(t *testing.T) {
+	for _, mode := range []string{"next", "inbox"} {
+		t.Run(mode, func(t *testing.T) { exerciseMessageEvent(t, mode) })
+	}
+}
+func exerciseMessageEvent(t *testing.T, mode string) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	dir := t.TempDir()
@@ -51,7 +56,8 @@ func TestMessageEventLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer idx.DB.Close()
-	idx.Push, err = push.Open(ctx, idx.DB, time.Now)
+	var elapsed atomic.Int64
+	idx.Push, err = push.Open(ctx, idx.DB, func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +79,9 @@ func TestMessageEventLifecycle(t *testing.T) {
 	callback := sampleRequest()
 	callback.Params.Name = push.EventName
 	callback.Params.Arguments = map[string]json.RawMessage{"chatId": json.RawMessage(fmt.Sprintf("%q", chat)), "mode": json.RawMessage(`"next"`)}
+	if mode == "inbox" {
+		callback.Params.Arguments = map[string]json.RawMessage{"mode": json.RawMessage(`"inbox"`)}
+	}
 	key1 := callback.Params.Delivery.Secret
 	key2 := "whsec_" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	messages := make(chan []byte, 4)
@@ -182,6 +191,10 @@ func TestMessageEventLifecycle(t *testing.T) {
 		t.Fatal("historical data fired")
 	}
 	inject("message")
+	if mode == "inbox" {
+		elapsed.Add(int64(push.Quiet))
+		idx.Push.Wake()
+	}
 	var event struct{ Data struct{ BatchID string } }
 	select {
 	case raw := <-messages:
@@ -196,7 +209,22 @@ func TestMessageEventLifecycle(t *testing.T) {
 		t.Fatal("batch not readable", err)
 	}
 	inject("after-first")
-	if s, e := idx.Push.Stats(ctx); e != nil || s.Pending+s.Accepted != 1 {
+	if mode == "inbox" {
+		if s, e := idx.Push.Stats(ctx); e != nil || s.InboxWatches != 1 || s.Pending+s.Accepted != 2 || page.Items[0].Context == nil {
+			t.Fatal("inbox stopped after first callback")
+		}
+		elapsed.Add(int64(push.Quiet))
+		idx.Push.Wake()
+		var second struct{ Data struct{ BatchID string } }
+		select {
+		case raw := <-messages:
+			if json.Unmarshal(raw, &second) != nil || !push.ValidBatch(second.Data.BatchID) || second.Data.BatchID == event.Data.BatchID {
+				t.Fatal("second batch did not have a new ID")
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatal("continuous watch did not fire again")
+		}
+	} else if s, e := idx.Push.Stats(ctx); e != nil || s.Pending+s.Accepted != 1 {
 		t.Fatal("one-shot repeated")
 	}
 	// Force serialization with the outstanding callback before re-opening state.
