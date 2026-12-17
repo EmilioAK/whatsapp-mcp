@@ -26,6 +26,18 @@ func (s *service) health(w http.ResponseWriter, r *http.Request) {
 	var ownerOK bool
 	err := s.DB.QueryRowContext(ctx, "SELECT owner=? AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='idx'),updated FROM metadata", s.Owner).Scan(&ownerOK, &p.LastIndexWrite)
 	p.DatabaseOK = err == nil && ownerOK
+	if s.Outbox != nil {
+		p.ScheduleReview, err = s.Outbox.Problems(ctx)
+		p.OutboxFailed = err != nil
+	}
+	if v, err := s.VoiceReport(ctx); err != nil {
+		p.VoiceIssue = "queue"
+	} else {
+		p.VoicePending = v.Queued
+		p.VoiceComplete = v.Done
+		p.VoiceUnavailable = v.Unavailable
+		p.VoiceIssue = v.Issue
+	}
 	if bi, ok := debug.ReadBuildInfo(); ok {
 		for _, dep := range bi.Deps {
 			if dep.Path == "go.mau.fi/whatsmeow" {

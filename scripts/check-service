@@ -23,12 +23,44 @@ if [[ "$source_name" == whatsapp ]]; then
   printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"socket-check","version":"1"}}}' |
     call_mcp | jq -e '.result.serverInfo.name == "whatsapp"' >/dev/null
   printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' |
-    call_mcp | jq -e '.result.tools | length == 4 and any(.[]; .name=="download_attachment" and .annotations.readOnlyHint) and any(.[]; .name=="health" and .annotations.readOnlyHint) and any(.[]; .name=="execute" and .annotations.readOnlyHint) and any(.[]; .name=="whatsapp_action" and .annotations.destructiveHint and (.annotations.readOnlyHint|not))' >/dev/null
-  printf '%s\n' '() => {const a=wa.chats({limit:5}).items;return {sample:a.length,readable:a.filter(c=>wa.messages({chatId:c.id,limit:1}).items.length===1).length}}' |
+    call_mcp | jq -e '.result.tools | length == 8 and any(.[]; .name=="stage_attachment" and ._meta["openai/fileParams"]==["file"]) and any(.[]; .name=="schedule_message" and .annotations.destructiveHint) and any(.[]; .name=="list_schedules" and .annotations.readOnlyHint) and any(.[]; .name=="whatsapp_group" and .annotations.destructiveHint) and any(.[]; .name=="download_attachment" and .annotations.readOnlyHint) and any(.[]; .name=="health" and .annotations.readOnlyHint) and any(.[]; .name=="execute" and .annotations.readOnlyHint) and any(.[]; .name=="whatsapp_action" and .annotations.destructiveHint and (.annotations.readOnlyHint|not))' >/dev/null
+  printf '%s\n' '() => {const a=wa.chats({limit:5}).items.filter(c=>c.lastAt);return {sample:a.length,readable:a.filter(c=>wa.messages({chatId:c.id,limit:1}).items.length===1).length}}' |
     execute | jq -e 'if .result.isError then
       if (.result.content[0].text | contains("offline, paused or not linked")) then "MCP ready, account access locked" else error("Live read failed") end
       else .result.structuredContent | if .source=="whatsapp" and .result.sample==.result.readable then . else error("Unexpected live result") end end'
   echo 'PASS: private socket, live MCP metadata and account access check'
+  if [[ "${1:-}" == --features ]]; then
+    # Keep private data inside the snapshot. Report skips on empty archives.
+    execute <<'JS' | jq -e 'if .result.structuredContent.source=="whatsapp" then
+      .result.structuredContent.result | if all(.[]; .==true or .=="no sample") then .
+      else error("A read-only feature check failed") end
+      else error("A connected, unpaused device is required") end'
+() => {
+  const out = {filename:"no sample",transcript:"no sample",voiceSearch:"no sample",context:"no sample"};
+  out.methods = ["attachments","group","poll","transcript","receipts"].every(k => typeof wa[k] === "function");
+  out.filters = wa.chats({unread:true,archived:false,limit:5}).items.every(c => c.unread && !c.archived);
+  const file = wa.attachments({kind:"document",limit:12}).items.find(m => m.filename);
+  if (file) {
+    const name = Array.from(file.filename).slice(0,40).join("");
+    out.filename = wa.attachments({filename:name,kind:"document",chatId:file.chatId,limit:12}).items.some(m => m.id===file.id);
+  }
+  const note = wa.attachments({kind:"audio",limit:12}).items.find(m => m.transcript);
+  if (note) {
+    const p = wa.transcript({chatId:note.chatId,messageId:note.id});
+    out.transcript = p.machineGenerated===true && p.transcript.startsWith(note.transcript);
+    const word = note.transcript.split(/\s+/).find(w => /^[A-Za-z]{4,32}$/.test(w));
+    if (word) {
+      out.voiceSearch = wa.search({chatId:note.chatId,kind:"audio",anyOf:[word],limit:12}).items.some(m => m.id===note.id);
+      out.context = wa.attachments({chatId:note.chatId,kind:"audio",query:word,limit:12}).items.some(m => m.id===note.id && m.matchMessageId===note.id);
+    }
+  }
+  return out;
+}
+JS
+    printf '%s\n' '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_schedules","arguments":{"limit":1}}}' |
+      call_mcp | jq -e '(.result.structuredContent.items|type)=="array"' >/dev/null
+    echo 'PASS: read-only feature probes and schedule queue'
+  fi
   exit 0
 fi
 test "$source_name" = synthetic

@@ -12,6 +12,8 @@ h1{font-size:26px;letter-spacing:-.7px;margin:0 0 8px}p{margin:0 0 12px;color:#4
 button{border:0;border-radius:12px;width:100%;padding:14px;background:#09694f;color:white;font:600 16px system-ui;cursor:pointer;margin-top:8px}
 [hidden]{display:none!important}aside{font-size:13px;color:#526960;padding:14px 5px}small{display:block;color:#567266}
 #stats{display:flex;gap:40px;padding:20px 0;margin:16px 0;border-block:1px solid #dfe8de}strong{font-size:28px;display:block;font-variant-numeric:tabular-nums}#state{color:#077052;font-weight:600;margin:0}
+#queues{background:#f0f7f3;border-radius:12px;padding:12px 14px;margin-bottom:16px;font-size:14px;color:#23483d}
+#queueIssue{color:#804214;margin:4px 0 0}
 </style>
 <main><header><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round"><path d="M5 18a9 9 0 1 1 4 2L3 22z"/><path d="M8 10h8m-8 4h5"/></svg>WhatsApp <span>Private VPS</span></header>
 <section>
@@ -19,11 +21,15 @@ button{border:0;border-radius:12px;width:100%;padding:14px;background:#09694f;co
 <p id="detail"></p>
 <img id="qr" hidden alt="Private WhatsApp linking QR code">
 <div id="stats" hidden><div><strong id="chats"></strong>Chats</div><div><strong id="messages"></strong>Messages</div></div>
+<div id="queues" hidden>
+<b>Voice notes</b>
+<div id="voice"></div><p id="queueIssue" hidden></p>
+</div>
 <p id="state" aria-live="polite"></p>
 <small id="last"></small>
 <button id="go" hidden></button>
 </section>
-<aside>Linking enables search and actions across synced chats through your personal ChatGPT tunnel. Anyone with access to that tunnel can use these tools, including sending and deleting messages. Keep the code private. To disconnect, remove this device in WhatsApp.</aside>
+<aside>Linking enables search and actions across synced chats through your personal ChatGPT tunnel. Anyone with access to that tunnel can use these tools, including sending and deleting messages. Eligible voice notes go to OpenAI through Codex. The VPS saves the transcripts. Pausing also stops new scheduled sends and transcription until you resume. Keep the code private. To disconnect, remove this device in WhatsApp.</aside>
 </main>
 <script>
 const el=id=>document.getElementById(id);
@@ -45,6 +51,13 @@ async function refresh(){
   el('qr').hidden=!scan;
   if(!scan)el('qr').removeAttribute('src');
   el('stats').hidden=!live;
+  el('queues').hidden=!live||s.voiceComplete==null;
+  el('voice').textContent=[(s.voiceComplete??0)+' transcribed',(s.voicePending??0)+' pending',(s.voiceUnavailable??0)+' unavailable'].join(' · ');
+  const issues=[];
+  if(s.voiceIssue)issues.push('Voice processing needs attention ('+s.voiceIssue+').');
+  if(s.scheduleReview)issues.push('Scheduled messages to review in ChatGPT · '+s.scheduleReview);
+  el('queueIssue').hidden=issues.length===0;
+  el('queueIssue').textContent=issues.join(' ');
   for(const k of ['chats','messages'])el(k).textContent=(s[k]??0).toLocaleString();
   el('last').textContent=live&&s.last?'Last sync '+new Date(s.last).toLocaleString():'';
   el('state').textContent=s.failed?'Index error. ChatGPT access suspended.':live?s.paused?'ChatGPT access paused':'ChatGPT search and actions enabled':scan?'Code refreshes automatically.':'';

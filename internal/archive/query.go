@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"example.local/whatsapp-mcp/internal/wire"
 )
@@ -21,19 +20,31 @@ type messageFilter struct {
 	bounds
 	ChatID        string `json:"chatId"`
 	FromMe        *bool  `json:"fromMe"`
+	Kind          string `json:"kind"`
 	SkipReactions bool   `json:"skipReactions"`
 }
 type message struct {
-	Sender  string `json:"sender,omitempty"`
-	ReplyTo int64  `json:"replyTo,omitempty"`
-	ID      int64  `json:"id"`
-	ChatID  string `json:"chatId"`
-	At      string `json:"at"`
-	FromMe  bool   `json:"fromMe"`
-	Kind    string `json:"kind"`
-	Text    string `json:"text"`
+	Transcript string          `json:"transcript,omitempty"`
+	VoiceState string          `json:"transcriptStatus,omitempty"`
+	Truncated  bool            `json:"transcriptTruncated,omitempty"`
+	Filename   string          `json:"filename,omitempty"`
+	Title      string          `json:"title,omitempty"`
+	MIME       string          `json:"mimeType,omitempty"`
+	Size       int64           `json:"sizeBytes,omitempty"`
+	Receipt    string          `json:"receipt,omitempty"`
+	Extra      json.RawMessage `json:"details,omitempty"`
+	Match      int64           `json:"matchMessageId,omitempty"`
+	Sender     string          `json:"sender,omitempty"`
+	ReplyTo    int64           `json:"replyTo,omitempty"`
+	ID         int64           `json:"id"`
+	ChatID     string          `json:"chatId"`
+	At         string          `json:"at"`
+	FromMe     bool            `json:"fromMe"`
+	Kind       string          `json:"kind"`
+	Text       string          `json:"text"`
 }
 type chat struct {
+	*chatFlags
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Type string `json:"type"`
@@ -91,6 +102,12 @@ func validType(s string) bool { return s == "" || s == "direct" || s == "group" 
 
 func (a *Archive) Query(ctx context.Context, op string, args []byte) (json.RawMessage, int, error) {
 	switch op {
+	case "transcript":
+		return a.transcript(ctx, args)
+	case "group":
+		return a.group(ctx, args)
+	case "receipts", "poll":
+		return a.interaction(ctx, op, args)
 	case "contacts":
 		// Only surface numbers already present on this linked device. No remote
 		// directory lookup, and no LID is ever represented as a phone number.
@@ -143,40 +160,12 @@ func (a *Archive) Query(ctx context.Context, op string, args []byte) (json.RawMe
 		}
 		return finish(list, b)
 	case "chats":
-		var p struct {
-			bounds
-			Type string `json:"type"`
-			Name string `json:"name"`
-		}
-		if wire.Strict(args, &p) != nil || !validType(p.Type) || p.normalize(a.Now()) != nil || len(p.Name) > 80 {
-			return nil, 0, invalid
-		}
-		rows, err := a.query(ctx, `
-   WITH activity AS (
-     SELECT c.id,c.name,c.type,
-       (SELECT sent FROM messages WHERE chat=c.id ORDER BY sent DESC,id DESC LIMIT 1) last
-     FROM chats c WHERE (?='' OR c.type=?) AND instr(lower(c.name),lower(?))>0
-   )
-   SELECT * FROM activity WHERE last>=? ORDER BY last DESC,id LIMIT ? OFFSET ?`, p.Type, p.Type, p.Name, p.Since, p.Limit+1, p.Offset)
-		if err != nil {
-			return nil, 0, failed
-		}
-		defer rows.Close()
-		chats := make([]chat, 0, p.Limit)
-		for rows.Next() {
-			var c chat
-			if rows.Scan(&c.ID, &c.Name, &c.Type, &c.Last) != nil {
-				return nil, 0, failed
-			}
-			chats = append(chats, c)
-		}
-		if rows.Err() != nil {
-			return nil, 0, failed
-		}
-		return finish(chats, p.bounds)
+		return a.chats(ctx, args)
+	case "attachments":
+		return a.attachments(ctx, args)
 	case "messages", "search":
 		var p messageFilter
-		var phrases []string
+		var phrase string
 		var chatType string
 		if op == "messages" {
 			if wire.Strict(args, &p) != nil || p.ChatID == "" {
@@ -191,25 +180,31 @@ func (a *Archive) Query(ctx context.Context, op string, args []byte) (json.RawMe
 			if wire.Strict(args, &q) != nil || len(q.AnyOf) < 1 || len(q.AnyOf) > 8 || !validType(q.Type) {
 				return nil, 0, invalid
 			}
-			for _, term := range q.AnyOf {
-				if len(term) > 80 || strings.ContainsRune(term, 0) || strings.IndexFunc(term, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) < 0 {
-					return nil, 0, invalid
-				}
-				// FTS5 treats punctuation inside a quoted phrase as separators. Operators
-				// are always literal tokens and cannot introduce another FTS expression.
-				phrases = append(phrases, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
+			var err error
+			phrase, err = conditions(q.AnyOf)
+			if err != nil {
+				return nil, 0, err
 			}
 			p = q.messageFilter
 			chatType = q.Type
 		}
-		if p.normalize(a.Now()) != nil || len(p.ChatID) > 64 {
+		if p.normalize(a.Now()) != nil || len(p.ChatID) > 64 || len(p.Kind) > 24 {
 			return nil, 0, invalid
 		}
-		query := "SELECT m.* FROM messages m"
+		table := "messages"
+		if a.tx != nil {
+			table = "rich_messages"
+		}
+		query := "SELECT m.* FROM " + table + " m"
 		var values []any
 		if op == "search" {
-			query += " JOIN idx ON idx.rowid=m.id JOIN chats c ON c.id=m.chat WHERE idx MATCH ?"
-			values = append(values, strings.Join(phrases, " OR "))
+			query += " JOIN chats c ON c.id=m.chat WHERE m.id IN (SELECT rowid FROM idx WHERE idx MATCH ?"
+			values = append(values, phrase)
+			if a.tx != nil {
+				query += " UNION SELECT rowid FROM file_idx WHERE file_idx MATCH ? UNION SELECT rowid FROM voice_idx WHERE voice_idx MATCH ?"
+				values = append(values, phrase, phrase)
+			}
+			query += ")"
 			if chatType != "" {
 				query += " AND c.type=?"
 				values = append(values, chatType)
@@ -224,6 +219,10 @@ func (a *Archive) Query(ctx context.Context, op string, args []byte) (json.RawMe
 		if p.FromMe != nil {
 			query += " AND m.mine=?"
 			values = append(values, *p.FromMe)
+		}
+		if p.Kind != "" {
+			query += " AND m.kind=?"
+			values = append(values, p.Kind)
 		}
 		if p.SkipReactions {
 			query += " AND m.kind!='reaction'"
@@ -240,19 +239,25 @@ func (a *Archive) Query(ctx context.Context, op string, args []byte) (json.RawMe
 		if wire.Strict(args, &p) != nil || p.ID < 1 || p.Before < 0 || p.Before > 10 || p.After < 0 || p.After > 10 {
 			return nil, 0, invalid
 		}
-		return a.messages(ctx, bounds{Limit: 21}, `
+		q := `
    WITH anchor AS (SELECT * FROM messages WHERE id=?),
    earlier AS (SELECT m.* FROM messages m JOIN anchor a ON m.chat=a.chat
      WHERE (m.sent,m.id)<(a.sent,a.id) ORDER BY m.sent DESC,m.id DESC LIMIT ?),
    later AS (SELECT m.* FROM messages m JOIN anchor a ON m.chat=a.chat
      WHERE (m.sent,m.id)>(a.sent,a.id) ORDER BY m.sent,m.id LIMIT ?)
-   SELECT * FROM earlier UNION ALL SELECT * FROM anchor UNION ALL SELECT * FROM later ORDER BY sent,id`,
-			p.ID, p.Before, p.After)
+   SELECT * FROM earlier UNION ALL SELECT * FROM anchor UNION ALL SELECT * FROM later ORDER BY sent,id`
+		if a.tx != nil {
+			q = strings.ReplaceAll(q, "FROM messages", "FROM rich_messages")
+		}
+		return a.messages(ctx, bounds{Limit: 21}, q, p.ID, p.Before, p.After)
 	}
 	return nil, 0, invalid
 }
 
 func (a *Archive) messages(ctx context.Context, b bounds, query string, params ...any) (json.RawMessage, int, error) {
+	return a.scanMessages(ctx, b, false, query, params...)
+}
+func (a *Archive) scanMessages(ctx context.Context, b bounds, matched bool, query string, params ...any) (json.RawMessage, int, error) {
 	rows, err := a.query(ctx, query, params...)
 	if err != nil {
 		return nil, 0, failed
@@ -261,12 +266,23 @@ func (a *Archive) messages(ctx context.Context, b bounds, query string, params .
 	messages := make([]message, 0, b.Limit)
 	for rows.Next() {
 		var m message
+		var status int
+		var extra string
 		targets := []any{&m.ID, &m.ChatID, &m.At, &m.FromMe, &m.Kind, &m.Text}
 		if a.tx != nil {
-			targets = append(targets, &m.Sender, &m.ReplyTo)
+			targets = append(targets, &m.Sender, &m.ReplyTo, &m.Filename, &m.Title, &m.MIME, &m.Size, &status, &extra, &m.VoiceState, &m.Transcript, &m.Truncated)
+			if matched {
+				targets = append(targets, &m.Match)
+			}
 		}
 		if rows.Scan(targets...) != nil {
 			return nil, 0, failed
+		}
+		if extra != "" {
+			m.Extra = json.RawMessage(extra)
+		}
+		if status >= 2 && status <= 5 {
+			m.Receipt = []string{"", "", "sent", "delivered", "read", "played"}[status]
 		}
 		messages = append(messages, m)
 	}

@@ -2,7 +2,7 @@
 
 pkgs.buildGoModule {
   pname = "whatsapp-mcp-demo";
-  version = "0.4.0";
+  version = "0.5.0";
 
   # Allowlist build inputs. Exclude local binaries, examples and any state.
   src = pkgs.lib.fileset.toSource {
@@ -10,7 +10,7 @@ pkgs.buildGoModule {
     fileset = pkgs.lib.fileset.unions [ ./go.mod ./go.sum ./cmd ./internal ./integration ];
   };
   vendorHash = "sha256-S3uitQNTqD9LJAZPl1k9FLCkUkmfQ2UBN5pySNHySAs=";
-  subPackages = [ "cmd/wa-demo" "cmd/wa-sandbox" "cmd/wa-sync" "cmd/wa-monitor" ];
+  subPackages = [ "cmd/wa-demo" "cmd/wa-sandbox" "cmd/wa-sync" "cmd/wa-monitor" "cmd/wa-voice" ];
   env.CGO_ENABLED = "0";
   ldflags = [ "-s" "-w" ];
 

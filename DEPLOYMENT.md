@@ -4,25 +4,49 @@
 
 The user-only pairing page listens on the VPS at `127.0.0.1:17848`. Open it through Codex port forwarding or an SSH local forward as the VPS login user. For example, on a machine with an SSH alias for this VPS, run `ssh -NT -L 17848:127.0.0.1:17848 emilio@YOUR_VPS` and open [private controls](http://127.0.0.1:17848/). Keep this page private. Its QR code links a real device.
 
-Open WhatsApp on your phone, select **Linked devices → Link a device** and scan. The page changes to a sync summary. To stop new MCP reads and actions, press **Pause ChatGPT access**. Pausing persists across restarts. Device synchronization continues, and any action already submitted may finish. To unlink, remove the VPS device in WhatsApp on the phone. A disconnected device cannot serve its archive through MCP. For a fresh pairing after logout, restart `wa-sync.service` once the phone has revoked the old device.
+Open WhatsApp on your phone, select **Linked devices → Link a device** and scan. The page changes to a sync summary. To stop new MCP reads and actions, press **Pause ChatGPT access**. Pausing persists across restarts and suspends the voice queue and scheduled sends. Device synchronization continues, and any action already submitted may finish. To unlink, remove the VPS device in WhatsApp on the phone. A disconnected device cannot serve its archive through MCP. For a fresh pairing after logout, restart `wa-sync.service` once the phone has revoked the old device.
 
-The service requests a full sync. The phone determines the available history. It indexes direct and group chats without a chat allowlist. It skips view-once and ephemeral messages, suppresses chats marked as locked, sharing-limited or disappearing when recognized, and handles deletion events. WhatsApp does not guarantee every event or historical message reaches a companion. Suppression is conservative and persists in that device's index. Search returns media types and captions. Use [attachment downloads](README.md#using-chatgpt) for file contents. This is an unofficial [whatsmeow](https://github.com/tulir/whatsmeow) device and [WhatsApp may restrict accounts using unofficial clients](https://faq.whatsapp.com/378279804439436/).
+The service requests a full sync. The phone determines the available history. It indexes direct and group chats without a chat allowlist. It skips view-once and ephemeral messages, suppresses chats marked as locked, sharing-limited or disappearing when recognized, and handles deletion events. WhatsApp does not guarantee every event or historical message reaches a companion. Suppression is conservative and persists in that device's index. Search returns filenames, sizes, media types, captions, titles and available voice transcripts. Use [attachment downloads](README.md#using-chatgpt) for file contents. This is an unofficial [whatsmeow](https://github.com/tulir/whatsmeow) device and [WhatsApp may restrict accounts using unofficial clients](https://faq.whatsapp.com/378279804439436/).
 
 ## ChatGPT access
 
-The private [WhatsApp plugin](https://chatgpt.com/settings/plugins-settings) uses the existing **WhatsApp Demo** tunnel. Its supplied PNG icon identifies the new plugin. The legacy plugin is still installed on the same live backend. Both have real action tools. The private pause button controls both connections. The server sends `source: whatsapp` with a successful live read. A cached description mentioning synthetic data can be stale. For future changes, open [ChatGPT plugin settings](https://chatgpt.com/settings/plugins-settings) → **WhatsApp** → **Refresh tools**. In the plugin details, click the app to check **health**, **execute**, **download_attachment** and **whatsapp_action**. ChatGPT retains its existing tool approval policy. See [OpenAI's custom server guide](https://developers.openai.com/api/docs/guides/custom-mcp-server) and [usage examples](README.md).
+The private [WhatsApp plugin](https://chatgpt.com/settings/plugins-settings) uses the existing **WhatsApp Demo** tunnel. Its supplied PNG icon identifies the new plugin. The legacy plugin is still installed on the same live backend. Both have real action tools. The private pause button controls both connections. The server sends `source: whatsapp` with a successful live read. A cached description mentioning synthetic data can be stale. For future changes, open [ChatGPT plugin settings](https://chatgpt.com/settings/plugins-settings) → **WhatsApp** → **Refresh tools**. In the plugin details, check for [all eight tools](FEATURES.md). ChatGPT retains its existing tool approval policy. See [OpenAI's custom server guide](https://developers.openai.com/api/docs/guides/custom-mcp-server) and [usage examples](README.md).
 
 The trust boundary is the personal tunnel and the VPS. There is no separate per-user OAuth layer or server-side interactive approval. A caller authorized to use this tunnel can invoke all live tools, including downloading, sending and deleting. Keep the organization and workspace private and review action requests in ChatGPT. Never publish or share this plugin with another workspace. Returned data is available to ChatGPT. The SQLite files are ordinary files on the VPS. Treat administrator access, disk images and backups as sensitive.
 
 ## Attachment privacy
 
-The device service keeps only the necessary media metadata encrypted in the account index with AES-GCM. The key stays in `/var/lib/wa-sync/private/media.key`. Preserve it along with the paired device for recovery. Searchable text in the SQLite database remains plaintext. Downloads use a bounded, unlinked temporary file. The device caches one verified file in memory for up to two minutes for subsequent chunks. Each request checks account, connection, pause state, chat and message. Deletion removes the message and its stored descriptor. An existing copy a user already saved is unaffected. No file URLs or raw media keys are sent to ChatGPT. The download card contains static code and asks the service for data only on click.
+The device service encrypts media keys and download paths in the account index using AES-GCM. Names, titles, types and sizes are searchable. The key stays in `/var/lib/wa-sync/private/media.key`. Preserve it along with the paired device for recovery. Searchable text in the SQLite database remains plaintext. Downloads use a bounded, unlinked temporary file. The device caches one verified file in memory for up to two minutes for subsequent chunks. Each request checks account, connection, pause state, chat and message. Deletion removes the message and its stored descriptor. An existing copy a user already saved is unaffected. No file URLs or raw media keys are sent to ChatGPT. The download card contains static code and asks the service for data only on click.
+
+## Transcription and scheduling
+
+The push-to-talk queue is part of the device-specific SQLite index. The service runs up to three concurrent Codex transcriptions. A separate service per note uses the standalone Codex updater's current binary and the existing login file mounted read-only. The worker has a private temporary directory and cannot use the WhatsApp service or MCP sockets. The [standalone transcription client](https://github.com/EmilioAK/codex-transcribe/tree/389823c90c0d2e62f7a4441300e87773107f7df3) is pinned at 0.2.0 as a hash-checked copy under `nixos/`. Each worker pipes the verified bytes to the client over stdin and accepts JSON output only after success. No audio path is supplied by the caller. The CLI uses OpenAI to process audio. No separate Platform key is supplied to the worker. Speech recognition consumes ChatGPT account usage. See [the workflow](FEATURES.md#voice-notes).
+
+The encrypted outbox lives under `/var/lib/wa-sync/private` and shares the backup requirements of `media.key`. A separate database per linked identity holds staged files and jobs. Timing, attachment size and job status are operational metadata. The recipient, text and filenames are sealed. A job that was sending at shutdown stops as uncertain after restart. Check `list_schedules` and the phone before attempting it again.
+
+**History requests can cause repeated WhatsApp sync notifications on the phone.** Bulk recovery is a manual operation. No timer runs it. The following diagnostics read local counts and check the worker and plugin without requesting phone history.
+
+```bash
+./scripts/check-service --features
+./scripts/check-transcription
+./scripts/recover-metadata documents --status
+./scripts/recover-metadata audio --status
+./scripts/recover-metadata media --status
+./scripts/recover-metadata retry-voice --status
+```
+
+To recover an older file, request its info individually. If its metadata is missing, the device may ask the phone to return it. For manual recovery, `./scripts/recover-metadata documents` requests one window of up to 50 messages. Each additional window with `--requests` may cause another notification, about 10 seconds apart. Ctrl+C stops further requests. The phone can still return delayed replies. Recovered push-to-talk notes can trigger transcription. Document bodies are never requested by this operation.
+
+A report of `exhausted` means the remaining records were already requested in the last 12 hours. The service uses a later message as a history anchor, skips timestamp ties and asks for the latest window if there is no later message. Some phones may no longer be able to return the metadata or the original media.
+
+Use `./scripts/recover-metadata retry-voice` once if a temporary download or service interruption exhausted its retries. It keeps existing transcripts and respects the account cooldown. It skips silent, unsupported and rejected clips. The voice check calls `codex-transcribe --check --json` inside the restricted production service without an audio payload.
 
 ## Installed services
 
 | Component | Account | Purpose |
 |---|---|---|
 | `wa-sync.service` | `wa-sync` | Owns credentials under `/var/lib/wa-sync/private`, index in `/var/lib/wa-index` and private bridge in `/run/wa-live` |
+| `wa-voice.socket` and `wa-voice@.service` | socket owned by `wa-sync`, worker runs as the Codex login user | One restricted ephemeral process per voice note |
 | `wa-demo.socket` | root owns the socket, group `wa-tunnel` | Provides `/run/wa-demo.sock` with mode 0660 |
 | `wa-demo.service` | `wa-demo` | Uses a read-only index snapshot for Code Mode and forwards downloads and explicit actions to wa-sync |
 | `wa-watch.timer` and `wa-watch.path` | root | Run the [local monitor](MONITORING.md) every minute and on link changes |
@@ -77,7 +101,7 @@ For rotation, create a replacement key in the same project with the same restric
 ./scripts/tunnel-status
 ```
 
-For a deliberate maintenance shutdown, stop automatic repair first with `sudo systemctl stop wa-watch.timer wa-watch.path wa-watch.service`, then run `sudo systemctl stop wa-demo-tunnel.service`. The external availability check can still report an outage. Restart the monitor with `sudo systemctl start wa-watch.timer wa-watch.path` once the services are back. To stop local serving too, run `sudo systemctl stop wa-demo.socket wa-demo.service wa-sync.service`. These units are configured to return on boot. For a permanent shutdown, disconnect the plugin, remove the module import from the personal host and switch NixOS generations. Revoke the dedicated key and remove the tunnel only when no other service needs them.
+For a deliberate maintenance shutdown, stop automatic repair first with `sudo systemctl stop wa-watch.timer wa-watch.path wa-watch.service`, then run `sudo systemctl stop wa-demo-tunnel.service`. The external availability check can still report an outage. Restart the monitor with `sudo systemctl start wa-watch.timer wa-watch.path` once the services are back. To stop local serving too, run `sudo systemctl stop wa-demo.socket wa-demo.service wa-sync.service wa-voice.socket`. These units are configured to return on boot. For a permanent shutdown, disconnect the plugin, remove the module import from the personal host and switch NixOS generations. Revoke the dedicated key and remove the tunnel only when no other service needs them.
 
 
 Unlinking does not erase the local archive or older backups. There is no automatic expiration. Keep the database, WAL and SHM files together and stop services before administrative maintenance. A new pairing uses a separate device-specific archive.

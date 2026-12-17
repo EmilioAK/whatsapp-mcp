@@ -24,11 +24,22 @@ type State struct {
 	LastSync string
 }
 type Action struct {
-	Action  string `json:"action" jsonschema:"One WhatsApp action, e.g. send, reply, react, edit, revoke, star, archive, mute, mark_read"`
-	Chat    string `json:"chatId,omitempty" jsonschema:"Chat ID from the live archive. Use self for your own messages."`
-	Phone   string `json:"phone,omitempty" jsonschema:"For new direct chats only. Exact international number beginning with +, instead of chatId."`
-	Message int64  `json:"messageId,omitempty" jsonschema:"Numeric live message ID in this chat for a message action."`
-	Text    string `json:"text,omitempty" jsonschema:"Exact text, reaction emoji, or new group name or description for the requested action."`
+	SourceChat string   `json:"sourceChatId,omitempty" jsonschema:"Exact source chat ID for forward. Destination is chatId or phone."`
+	File       string   `json:"fileId,omitempty" jsonschema:"Private staged file ID for send_attachment"`
+	Kind       string   `json:"as,omitempty" jsonschema:"document (default), image or video for a staged file"`
+	Latitude   *float64 `json:"latitude,omitempty"`
+	Longitude  *float64 `json:"longitude,omitempty"`
+	Address    string   `json:"address,omitempty"`
+	Name       string   `json:"name,omitempty" jsonschema:"Name for a contact card or static location"`
+	Number     string   `json:"contactPhone,omitempty" jsonschema:"International phone number on a shared contact card"`
+	Options    []string `json:"options,omitempty" jsonschema:"Two to twelve distinct poll choices"`
+	Multiple   bool     `json:"multiple,omitempty" jsonschema:"Allow more than one answer to a new poll"`
+	Selections []int    `json:"selections,omitempty" jsonschema:"One-based poll option numbers. A new vote replaces the previous vote."`
+	Action     string   `json:"action" jsonschema:"One WhatsApp action, e.g. send, reply, react, edit, revoke, star, archive, mute, mark_read"`
+	Chat       string   `json:"chatId,omitempty" jsonschema:"Chat ID from the live archive. Use self for your own messages."`
+	Phone      string   `json:"phone,omitempty" jsonschema:"For a new direct message or forward. Use an international number beginning with + instead of chatId."`
+	Message    int64    `json:"messageId,omitempty" jsonschema:"Numeric live message ID in this chat for a message action."`
+	Text       string   `json:"text,omitempty" jsonschema:"Exact text, reaction emoji, or new group name or description for the requested action."`
 }
 type Request struct {
 	Epoch   string
@@ -75,6 +86,9 @@ func (c *Client) call(ctx context.Context, route string, body any, dest any) err
 		return Closed
 	}
 	var max int64 = 4096
+	if route == "schedules" || route == "schedule" {
+		max = 512 << 10
+	}
 	if route == "attachment" {
 		max = 160 << 10
 	}

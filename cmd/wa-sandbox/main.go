@@ -86,7 +86,9 @@ func evaluate(in *bufio.Reader, source string) (string, string) {
   const method = name => (params = {}) => parse(host(name, stringify(params)));
   const api = Object.freeze({
    chats: method("chats"), contacts: method("contacts"), messages: method("messages"),
-   search: method("search"), context: method("context")
+   search: method("search"), context: method("context"),
+   attachments: method("attachments"), group: method("group"),
+   receipts: method("receipts"), poll: method("poll"), transcript: method("transcript")
   });
   Object.defineProperty(globalThis,"wa",{value:api});
   return async fn => stringify(await fn(api));

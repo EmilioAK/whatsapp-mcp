@@ -1,6 +1,26 @@
 # Code Mode test record
 
-## Linked-device build
+## December 16, 2026 · 0.5.0
+
+`WA_TEST_MEMORY=1 ./scripts/check` passed module verification, Go vet and 42 top-level tests, including the Linux sandbox and memory checks. Counting subtests gives 80 passing entries. The Go race detector passed all nine tested command and internal packages. The Chromium attachment-card test verified three chunks and a filename, and rejected a corrupt file.
+
+The ChatGPT smoke test exercised the refreshed green plugin. Its details showed four read and four write tools. ChatGPT read an empty schedule list, queried a document and confirmed that the group and transcript methods were present. It staged a 52-byte synthetic text upload and returned the expected SHA-256 prefix. No recipient was supplied. The VPS login session was closed after testing.
+
+The installed Codex connector found a spreadsheet by a case-insensitive filename fragment and by words in its surrounding conversation. It read group roles and a real delivery or read receipt. A word selected entirely inside the sandbox found the source voice note via `wa.search`. A separate read checked the transcript preview and the boundary between two pages using a short overlap. These checks returned only booleans and counts. No filenames, names, transcript text or search terms left the sandbox in the results.
+
+The pinned `codex-transcribe` 0.2.0 client passed its 15 Python tests. The live synthetic voice test used Dutch Ogg/Opus speech, English MP3, an attempted spoken instruction and silence. All four passed. The private production socket passed both the `--check` probe and a separate Ogg/Opus keyword check run as the device user. The live backlog reached three concurrent workers. Each successful voice recording was stored against its own source message.
+
+The automated tests use fake WhatsApp sends, simulated dates and a temporary queue. They cover concurrent claims, pausing during an upload, missed deadlines, crash recovery, uncertain sends, recurring month ends, leap days, daylight saving transitions, scoped attachment expiry, group permissions, polls, deletion, transient failures, simultaneous voice processing and a real isolated JavaScript run over synthetic live-schema data. No message, vote or group change was sent to a real contact. There was no live scheduled job.
+
+The recovery tests include multiple messages with identical timestamps, a second chat interleaved at the same time and a file with no later message to use as an anchor. The search tests verify that a nearby voice transcript can identify a document, while a filename-only query stays restricted to the filename. Deleting the note removes that match.
+
+After activation, `./scripts/check-service --features` passed every probe, including the transcript match in attachment search. Checks through the tunnel returned a healthy status and the same match. The local MCP socket listed all eight tools. An empty group target, an edit without a schedule ID and an invalid WhatsApp action all reached the expected validators and were rejected. The schedule list remained empty. The running NixOS generation matched the persistent system profile.
+
+### Historical coverage at the end of testing
+
+The VPS transcribed the confirmed voice notes. Some older audio and document records lacked usable metadata. Bulk history requests were stopped after the phone showed repeated sync notifications. No automatic history recovery job was installed. New messages continue to sync normally. Individual requests for older file info can still trigger a phone sync.
+
+## Earlier linked-device build
 
 On 16 December 2026 the VPS passed `scripts/check`, including module verification, Go vet, the live tool schema, archive tests, fake WhatsApp client and host sandbox tests. The NixOS generation was built, dry-activated and switched successfully. Device credentials were inaccessible to the broker. Requests to the pairing page from the broker UID returned HTTP 403. The owner session passed cookie, origin, pause and resume checks.
 
@@ -85,6 +105,8 @@ Each row measures 20 sequential MCP calls with an already initialized database a
 These are separate short runs on a shared VPS. They show order of magnitude and variation. They cannot establish a performance difference between packaging methods or predict ChatGPT response times. There was no live comparison against native ChatGPT tools.
 
 ## Reproduce
+
+On the paired VPS, `./scripts/check-service --features` checks the current plugin schema, filename lookup, chat filters, transcript search, message context and the schedule list. It returns counts and booleans. A check that lacks a suitable recent file or transcript reports `no sample`. The probe does not upload files or change WhatsApp. `./scripts/check-transcription` separately checks the worker login and model without processing a recording.
 
 From the project directory, run the following in a normal login session. The last two commands exercise the Nix-built binaries with the same test client.
 

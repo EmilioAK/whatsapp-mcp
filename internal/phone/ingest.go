@@ -4,8 +4,10 @@ import (
 	"context"
 	"time"
 
+	"example.local/whatsapp-mcp/internal/link"
 	"go.mau.fi/whatsmeow"
 	e2e "go.mau.fi/whatsmeow/proto/waE2E"
+	hs "go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -49,16 +51,16 @@ func (a *Bridge) Refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err = a.seedSettings(ctx); err != nil {
+		return err
+	}
 	groups, err := a.Client.GetJoinedGroups(ctx)
 	if err != nil {
 		return err
 	}
 	return a.Write(ctx, func(b *Batch) {
 		for _, g := range groups {
-			b.name(g.JID, g.Name, 3)
-			if g.IsEphemeral {
-				b.block(a.channel(ctx, b, g.JID, types.EmptyJID, g.Name))
-			}
+			a.saveGroup(ctx, b, g)
 		}
 	})
 }
@@ -67,6 +69,8 @@ func (a *Bridge) Handle(ctx context.Context, event any) error {
 	var f func(*Batch)
 	chat := func(b *Batch, j types.JID) string { return a.channel(ctx, b, j, types.EmptyJID, "") }
 	switch e := event.(type) {
+	case *events.MediaRetry:
+		return a.renewed(ctx, e)
 	case *events.HistorySync:
 		f = func(b *Batch) {
 			for _, p := range e.Data.GetPushnames() {
@@ -94,11 +98,18 @@ func (a *Bridge) Handle(ctx context.Context, event any) error {
 					}
 					m, err := a.Client.ParseWebMessage(j, h.GetMessage())
 					if err == nil {
-						b.message(id, m)
+						if m.Message.GetPollUpdateMessage() != nil {
+							a.receivedVote(ctx, b, id, m)
+						} else {
+							b.message(id, m)
+						}
 					}
 					if b.err != nil {
 						return
 					}
+				}
+				if e.Data.GetSyncType() != hs.HistorySync_ON_DEMAND && e.Data.GetSyncType() != hs.HistorySync_RECENT_CONVERSATIONS_ON_DEMAND {
+					b.historyState(id, c)
 				}
 			}
 		}
@@ -117,7 +128,11 @@ func (a *Bridge) Handle(ctx context.Context, event any) error {
 				b.name(i.Sender, i.PushName, 1)
 				b.name(i.SenderAlt, i.PushName, 1)
 			}
-			b.message(id, e)
+			if e.Message.GetPollUpdateMessage() != nil {
+				a.receivedVote(ctx, b, id, e)
+			} else {
+				b.message(id, e)
+			}
 		}
 	case *events.Contact:
 		f = func(b *Batch) {
@@ -131,14 +146,27 @@ func (a *Bridge) Handle(ctx context.Context, event any) error {
 	case *events.PushName:
 		f = func(b *Batch) { b.name(e.JID, e.NewPushName, 1); b.name(e.JIDAlt, e.NewPushName, 1) }
 	case *events.GroupInfo:
+		f = func(b *Batch) { a.groupChanged(ctx, b, e) }
+	case *events.JoinedGroup:
+		f = func(b *Batch) { a.saveGroup(ctx, b, &e.GroupInfo) }
+	case *events.Pin:
 		f = func(b *Batch) {
-			if e.Name != nil {
-				b.name(e.JID, e.Name.Name, 3)
-			}
-			if e.Ephemeral != nil && e.Ephemeral.IsEphemeral {
-				b.block(chat(b, e.JID))
-			}
+			b.setting(chat(b, e.JID), "pin", e.Action.GetPinned(), 0, max(e.Timestamp.UnixMilli(), 0))
 		}
+	case *events.Archive:
+		f = func(b *Batch) {
+			b.setting(chat(b, e.JID), "archive", e.Action.GetArchived(), 0, max(e.Timestamp.UnixMilli(), 0))
+		}
+	case *events.Mute:
+		f = func(b *Batch) {
+			b.setting(chat(b, e.JID), "mute", e.Action.GetMuted(), e.Action.GetMuteEndTimestamp(), max(e.Timestamp.UnixMilli(), 0))
+		}
+	case *events.MarkChatAsRead:
+		f = func(b *Batch) {
+			b.mark(chat(b, e.JID), e.Action.GetRead(), e.Action.GetMessageRange().GetLastMessageTimestamp(), max(e.Timestamp.UnixMilli(), 0))
+		}
+	case *events.Receipt:
+		f = func(b *Batch) { a.handleReceipts(ctx, b, e) }
 	case *events.DeleteForMe:
 		f = func(b *Batch) { b.remove(chat(b, e.ChatJID), e.MessageID) }
 	case *events.DeleteChat:
@@ -195,6 +223,7 @@ func (b *Batch) message(id string, e *events.Message) {
 		return
 	}
 	var ci *e2e.ContextInfo
+	var details link.Details
 	switch {
 	case m.GetConversation() != "":
 		r.text = m.GetConversation()
@@ -207,18 +236,25 @@ func (b *Batch) message(id string, e *events.Message) {
 	case m.GetVideoMessage() != nil:
 		v := m.GetVideoMessage()
 		r.kind, r.text, ci = "video", v.GetCaption(), v.GetContextInfo()
+		details.Seconds = v.GetSeconds()
 	case m.GetDocumentMessage() != nil:
 		v := m.GetDocumentMessage()
 		r.kind, r.text, ci = "document", v.GetCaption(), v.GetContextInfo()
 	case m.GetAudioMessage() != nil:
 		r.kind, ci = "audio", m.GetAudioMessage().GetContextInfo()
+		details.Voice = m.GetAudioMessage().GetPTT()
+		details.Seconds = m.GetAudioMessage().GetSeconds()
 	case m.GetStickerMessage() != nil:
 		r.kind, ci = "sticker", m.GetStickerMessage().GetContextInfo()
 	case m.GetReactionMessage() != nil:
 		v := m.GetReactionMessage()
 		r.reaction(v.GetKey().GetID(), v.GetText(), v.GetSenderTimestampMS())
 	default:
-		return
+		var ok bool
+		ci, ok = richRecord(&r, &details, m)
+		if !ok {
+			return
+		}
 	}
 	if ci.GetExpiration() != 0 || ci.GetAfterReadDuration() != 0 {
 		return
@@ -229,8 +265,22 @@ func (b *Batch) message(id string, e *events.Message) {
 			r.text = "[" + r.kind + "]"
 		}
 	}
-	b.put(r)
+	changed := b.put(r)
+	if changed && e.SourceWebMsg == nil && e.UnavailableRequestID == "" {
+		b.incoming(r)
+	}
 	b.retainMedia(r, m)
+	details.Forwarded = ci.GetIsForwarded()
+	if details.Location != nil || details.Contacts != nil || details.Poll != nil || details.Voice || details.Seconds > 0 || details.Forwarded {
+		b.detail(r, details, e)
+	}
+	if r.mine && r.kind != "reaction" {
+		rec := b.recordID(r)
+		b.status(rec, int(e.SourceWebMsg.GetStatus()))
+		for _, u := range e.SourceWebMsg.GetUserReceipt() {
+			b.receipt(rec, jid(u.GetUserJID()), u.GetReceiptTimestamp(), u.GetReadTimestamp(), u.GetPlayedTimestamp())
+		}
+	}
 }
 func (r *entry) reaction(ref, text string, at int64) {
 	r.kind = "reaction"

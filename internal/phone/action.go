@@ -16,6 +16,8 @@ import (
 )
 
 type remote interface {
+	Upload(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
+	BuildPollVote(context.Context, *types.MessageInfo, []string) (*e2e.Message, error)
 	SendMessage(context.Context, types.JID, *e2e.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 	SendAppState(context.Context, appstate.PatchInfo) error
 	SetGroupName(context.Context, types.JID, string) error
@@ -33,6 +35,22 @@ func (a *Bridge) Apply(ctx context.Context, x link.Action) link.Result {
 // Resolve the recipient and all message identifiers server-side. Never accept
 // a remote message key, a sender, or a quoted message supplied by the model.
 func (a *Bridge) apply(ctx context.Context, x link.Action, wa remote) link.Result {
+	return a.checked(ctx, x, wa, nil)
+}
+func (a *Bridge) ApplyWhile(ctx context.Context, x link.Action, ready func() bool) link.Result {
+	return a.checked(ctx, x, a.Client, ready)
+}
+func (a *Bridge) checked(ctx context.Context, x link.Action, wa remote, ready func() bool) link.Result {
+	if ready != nil && !ready() {
+		return link.Result{Error: link.Closed.Error()}
+	}
+	switch x.Action {
+	case "send_attachment", "forward", "send_contact", "send_location", "create_poll", "vote", "retract_vote":
+		return a.sendRich(ctx, x, wa, sendGuard{ready: ready})
+	}
+	if extraArgs(x) {
+		return link.Result{Error: "Unexpected fields for this action."}
+	}
 	invalid := link.Result{Error: "Invalid action or target. Use an exact chat ID and a message ID from that chat when required."}
 	unknown := link.Result{Error: "WhatsApp did not confirm the action. Check the phone before attempting it again."}
 	result := link.Result{OK: true, Action: x.Action}
@@ -172,12 +190,16 @@ func (a *Bridge) apply(ctx context.Context, x link.Action, wa remote) link.Resul
 		}
 	}
 	if msg == nil {
-		if x.Action == "delete_chat" || x.Action == "rename_group" {
+		if len(patch.Mutations) > 0 || x.Action == "rename_group" || x.Action == "leave_group" {
 			err = a.Write(ctx, func(b *Batch) {
 				if x.Action == "delete_chat" {
 					b.clear(x.Chat, orig.sent)
-				} else {
+				} else if x.Action == "rename_group" {
 					b.name(to, x.Text, 3)
+				} else if x.Action == "leave_group" {
+					b.exec("DELETE FROM group_info WHERE chat=?", x.Chat)
+				} else {
+					b.applied(x.Chat, x.Action, orig.sent)
 				}
 			})
 			if err != nil {
@@ -212,6 +234,9 @@ func (a *Bridge) apply(ctx context.Context, x link.Action, wa remote) link.Resul
 			b.remove(x.Chat, orig.mid)
 		} else {
 			b.put(r)
+			if r.kind == "text" {
+				b.status(b.recordID(r), 2)
+			}
 		}
 	})
 	if err != nil {

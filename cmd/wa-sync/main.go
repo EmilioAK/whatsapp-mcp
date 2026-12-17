@@ -59,18 +59,25 @@ func (s *service) access() link.State {
 	return link.State{Ready: true, Index: s.Owner, Epoch: s.epoch}
 }
 
+func decodeInput(w http.ResponseWriter, r *http.Request, x any, limit int64) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(x) != nil || decoder.Decode(new(any)) != io.EOF {
+		w.WriteHeader(400)
+		return false
+	}
+	return true
+}
 func (s *service) bridgeHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
+	s.files(mux)
 	mux.HandleFunc("POST /state", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(s.access())
 	})
 	mux.HandleFunc("POST /attachment", func(w http.ResponseWriter, r *http.Request) {
 		var x link.FileRequest
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&x) != nil || decoder.Decode(new(any)) != io.EOF {
-			w.WriteHeader(400)
+		if !decodeInput(w, r, &x, 4096) {
 			return
 		}
 		state := s.access()
@@ -90,30 +97,7 @@ func (s *service) bridgeHandler() http.Handler {
 		}
 		_ = json.NewEncoder(w).Encode(link.FileResponse{File: file})
 	})
-	mux.HandleFunc("POST /action", func(w http.ResponseWriter, r *http.Request) {
-		var x link.Request
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 48<<10))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&x) != nil || decoder.Decode(new(any)) != io.EOF {
-			w.WriteHeader(400)
-			return
-		}
-		select {
-		case s.writes <- struct{}{}:
-			defer func() { <-s.writes }()
-		default:
-			_ = json.NewEncoder(w).Encode(link.Result{Error: "Another WhatsApp action is in progress."})
-			return
-		}
-		state := s.access()
-		if !state.Ready || state.Epoch != x.Epoch {
-			_ = json.NewEncoder(w).Encode(link.Result{Error: link.Closed.Error()})
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		defer cancel()
-		_ = json.NewEncoder(w).Encode(s.Apply(ctx, x.Command))
-	})
+	s.operations(mux)
 	return mux
 }
 
@@ -282,6 +266,13 @@ func run() error {
 	if err := index.EnableMedia(private + "/media.key"); err != nil {
 		return fmt.Errorf("private attachment store: %T", err)
 	}
+	if err := index.ProjectExisting(ctx); err != nil {
+		return fmt.Errorf("attachment labels: %T", err)
+	}
+	if err := index.OpenOutbox(ctx, private); err != nil {
+		return fmt.Errorf("private outbox: %T", err)
+	}
+	defer index.Outbox.Close()
 	cli := whatsmeow.NewClient(device, nil)
 	cli.EmitAppStateEventsOnFullSync = true
 	cli.InitialAutoReconnect = len(devices) > 0
@@ -312,6 +303,12 @@ func run() error {
 		srv := http.Server{Handler: h, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 28 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0)}
 		done <- srv.Serve(l)
 	}
+	var workers sync.WaitGroup
+	workers.Go(s.runOutbox)
+	for range 3 {
+		workers.Go(s.runVoice)
+	}
+	defer func() { cancel(); workers.Wait() }()
 	go serve(bridge, s.bridgeHandler())
 	go serve(admin, s.controls())
 	log.Print("Device service ready, private controls on loopback")

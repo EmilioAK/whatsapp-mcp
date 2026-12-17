@@ -81,6 +81,17 @@ func (s *service) controls() http.Handler {
 		linked := s.linked
 		s.mu.Unlock()
 		if linked {
+			if voice, err := s.VoiceReport(r.Context()); err == nil {
+				info["voicePending"] = voice.Queued
+				info["voiceComplete"] = voice.Done
+				info["voiceUnavailable"] = voice.Unavailable
+				info["voiceIssue"] = voice.Issue
+			}
+			if s.Outbox != nil {
+				if n, e := s.Outbox.Problems(r.Context()); e == nil {
+					info["scheduleReview"] = n
+				}
+			}
 			chats, n, last, err := s.Summary(r.Context())
 			if err == nil {
 				info["chats"] = chats
@@ -90,6 +101,29 @@ func (s *service) controls() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(info)
+	})
+	mux.HandleFunc("POST /recover/{kind}", func(w http.ResponseWriter, r *http.Request) {
+		epoch := s.access().Epoch
+		ready := func() bool { return epoch != "" && s.access().Epoch == epoch }
+		if !ready() {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		if r.PathValue("kind") == "retry-voice" {
+			v, err := s.RetryVoices(r.Context(), r.URL.Query().Get("probe") == "1", ready)
+			if err != nil || !ready() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(v)
+			return
+		}
+		v, err := s.Recover(r.Context(), r.PathValue("kind"), r.URL.Query().Get("probe") == "1", ready)
+		if err != nil || !ready() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(v)
 	})
 	mux.HandleFunc("POST /pair", func(w http.ResponseWriter, r *http.Request) { s.pair(); w.WriteHeader(204) })
 	mux.HandleFunc("POST /access/{mode}", func(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""One bounded pass of private linked-phone metadata recovery.
+
+History requests can trigger a sync notification on your phone for each
+window. Use --status for a local count without any phone requests.
+"""
+
+import argparse
+import http.cookiejar
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+
+HOST = "http://127.0.0.1:17848"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kind", choices=("documents", "audio", "media", "retry-voice"))
+    parser.add_argument(
+        "--requests", default=1, type=int, help="1-500, default 1. Each may notify your phone."
+    )
+    parser.add_argument("--status", action="store_true", help="counts only")
+    opt = parser.parse_args()
+    if not 1 <= opt.requests <= 500:
+        parser.error("--requests must be 1..500")
+    client = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+    )
+    with client.open(HOST + "/", timeout=4):
+        pass
+
+    def request(probe=False):
+        url = f"{HOST}/recover/{opt.kind}" + ("?probe=1" if probe else "")
+        req = urllib.request.Request(url, data=b"", headers={"Origin": HOST})
+        with client.open(req, timeout=12) as result:
+            return json.load(result)
+
+    def report(info):
+        print(
+            opt.kind,
+            info["status"],
+            "missing",
+            info["missing"],
+            "of",
+            info["total"],
+            flush=True,
+        )
+
+    info = request(True)
+    report(info)
+    if opt.status or not info["missing"]:
+        return
+    if opt.kind == "retry-voice":
+        report(request())
+        return
+    print(
+        f"Requesting up to {opt.requests} history windows from your phone. "
+        "Each can trigger a WhatsApp sync notification. Ctrl+C stops further requests.",
+        file=sys.stderr,
+        flush=True,
+    )
+    stalled = 0
+    count = 0
+    for _ in range(opt.requests + 12):
+        if count >= opt.requests:
+            break
+        started = time.monotonic()
+        current = request()
+        if current["status"] in ("complete", "exhausted"):
+            report(current)
+            return
+        if current["status"] == "requested":
+            count += 1
+        time.sleep(max(0, 10.5 - (time.monotonic() - started)))
+        info = request(True)
+        report(info)
+        if not info["missing"]:
+            return
+        stalled = stalled + 1 if info["missing"] >= current["missing"] else 0
+        if stalled >= 6:
+            print("Stopping after six requests without progress.", file=sys.stderr)
+            return
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("Stopped. The phone may finish requests already in progress.")
+    except (OSError, ValueError, urllib.error.URLError):
+        sys.exit("Recovery unavailable. Check the linked device and local controls.")

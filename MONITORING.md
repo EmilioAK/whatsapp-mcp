@@ -13,6 +13,8 @@ NixOS runs `wa-watch.service` once a minute via `wa-watch.timer`. A path unit al
 | Tunnel | Check the local OpenAI client’s readiness, startup probe and age of the last successful poll. |
 | Storage | Warn below 2 GiB free on the WhatsApp index filesystem. |
 | Event delivery | Check the local notification service, pending events and subscription count. |
+| Scheduled sends | Count missed, failed or uncertain jobs and flag an unavailable outbox. |
+| Voice transcription | Report aggregate counts and any login, model, quota or worker issue. |
 | Software | Report the installed MCP, whatsmeow and tunnel client versions for maintenance review. |
 
 Services have crash recovery through systemd. Three consecutive failing checks spanning at least 115 seconds can request a restart of a running component. Each component has a separate 15-minute cooldown. A logout, deliberate pause or failed index write cannot trigger automatic re-pairing. Check `phone.phase` and `reasons` first. The monitor cannot prove that every message has arrived. A transport that looks connected but silently omits events may require comparison with the phone.
@@ -49,3 +51,10 @@ sudo journalctl -u wa-watch.service -u wa-events.service --since today --no-page
 The status helper checks the timer and path unit, reads the MCP health report and separately checks the active subscription count. A healthy local report alone does not confirm that Dot has an active subscription or that push notifications reach your phone. The per-minute sandbox probe may appear as an execution with zero queries and zero rows in the local journal. It does not go through the OpenAI tunnel.
 
 For a stale report inspect `systemctl status wa-watch.timer wa-watch.path wa-watch.service`. For pairing or logout use [the private device controls](DEPLOYMENT.md). For a tunnel failure check that the runtime key is still valid and the personal workspace still has access. A revoked credential requires the owner's sign-in. Never reset a working device just to test alerts.
+
+
+## Queue issues
+
+For `scheduled_message_needs_review`, inspect `list_schedules`. Check the phone for unconfirmed sends before editing or cancelling a job. A failure stops that schedule. Other schedules can still run.
+
+The health report includes `phone.voicePending`, `voiceComplete`, `voiceUnavailable` and `voiceIssue` when nonzero. An individual expired or silent clip is counted without triggering a service incident. For `voice_login_required`, sign in to the standalone Codex CLI as the VPS owner. A model or account limit delays new work. No alternate billed API is used. Check `systemctl status wa-voice.socket` and the aggregate counters after recovery. No voice note, transcript, filename or recipient is sent in the health event.

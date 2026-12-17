@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Stage one local file on this paired VPS. No recipient is contacted."""
+
+import argparse
+import json
+import mimetypes
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+from urllib.parse import quote
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("file", type=Path)
+    p = parser.parse_args().file
+    curl = [
+        "sudo",
+        "-n",
+        "-u",
+        "wa-demo",
+        "-g",
+        "wa-index",
+        "--",
+        shutil.which("curl"),
+        "--noproxy",
+        "*",
+        "--unix-socket",
+        "/run/wa-live/bridge.sock",
+        "--max-time",
+        "25",
+        "--silent",
+        "--fail",
+        "--show-error",
+    ]
+    st = json.loads(
+        subprocess.run(
+            [*curl, "--data", "null", "http://localhost/state"],
+            capture_output=True,
+            check=True,
+        ).stdout
+    )
+    if not st["Ready"]:
+        raise SystemExit("WhatsApp is offline, unlinked or paused.")
+    # Stream from the caller as stdin. No remote request can name a host path.
+    with os.fdopen(
+        os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as source:
+        f = os.fstat(source.fileno())
+        if not stat.S_ISREG(f.st_mode) or not 0 < f.st_size <= 25 * 1024 * 1024:
+            raise SystemExit("Expected a regular file of 1 byte to 25 MiB")
+        mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        res = json.loads(
+            subprocess.run(
+                [
+                    *curl,
+                    "-H",
+                    "X-Link-Epoch: " + st["Epoch"],
+                    "-H",
+                    "X-File-Name: " + quote(p.name),
+                    "-H",
+                    "Content-Type: " + mime,
+                    "--data-binary",
+                    "@-",
+                    "http://localhost/local-file",
+                ],
+                stdin=source,
+                stdout=subprocess.PIPE,
+                check=True,
+            ).stdout
+        )
+    if res.get("Error"):
+        raise SystemExit(res["Error"])
+    print(json.dumps(res["Staged"], ensure_ascii=True))
+
+
+if __name__ == "__main__":
+    main()

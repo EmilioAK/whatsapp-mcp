@@ -34,7 +34,7 @@ The service manager's [runtime limit](https://www.freedesktop.org/software/syste
 
 ## 2 · Private tunnel
 
-The [NixOS deployment](DEPLOYMENT.md) uses three service accounts. OpenAI's tunnel client accepts commands from the configured personal organization and workspace. It connects to a private systemd socket. Only the tunnel account can use this socket without root privileges. The MCP broker has no external network. The tunnel can forward both read and write calls. It does not expose the pairing interface.
+The [NixOS deployment](DEPLOYMENT.md) separates the tunnel, broker, event and device accounts. OpenAI's tunnel client accepts commands from the configured personal organization and workspace. It connects to a private systemd socket. Only the tunnel account can use this socket without root privileges. The MCP broker has no external network. The tunnel can forward both read and write calls. It does not expose the pairing interface.
 
 ## 3 · Live reads
 
@@ -44,8 +44,17 @@ The linked device processes history batches, incoming messages, companion activi
 
 ## 4 · Actions
 
-The separate MCP tool sends a single validated command to wa-sync. It resolves a local chat ID, checks the message belongs to that chat and constructs the WhatsApp request. For a new direct message it can instead use an exact international number. JavaScript has no write method. The tool is marked destructive and open-world for ChatGPT. The server relies on the private tunnel and ChatGPT's tool permission settings for authorization. There is no per-user database, custom OAuth server or independent phone confirmation for individual actions.
+Each write tool sends a single validated command to wa-sync. It resolves a local chat ID, checks the message belongs to that chat and constructs the WhatsApp request. For a new direct message it can instead use an exact international number. JavaScript has no write method. The tool is marked destructive and open-world for ChatGPT. The server relies on the private tunnel and ChatGPT's tool permission settings for authorization. There is no per-user database, custom OAuth server or independent phone confirmation for individual actions.
 
 ## 5 · Operations
 
 Review [service checks and shutdown](DEPLOYMENT.md) and [test results](TESTS.md). A NixOS rollback alone does not revoke a linked device or erase its archive. Pause access before changing tunnel membership or testing another account.
+
+
+## 6 · Enrichment and queues
+
+The [live tool guide](FEATURES.md) covers the additional reads and isolated write paths. Attachment context is resolved from current labels and chat-local neighbors at query time. Voice notes have a separate searchable transcript keyed to the source record. Explicit foreign keys and FTS triggers remove both on deletion. The broker cannot request arbitrary Codex runs or read file paths.
+
+The voice consumer claims eligible rows atomically. The device verifies bytes and the original media digest before sending audio and its type through the private Unix socket. A fresh Codex app-server process runs one ephemeral turn using [the app-server protocol](https://developers.openai.com/codex/app-server/). Only the final answer of a successful matching turn can enter the index. The device rechecks visibility and epoch while processing and again on commit.
+
+The outbox stores encrypted file data and schedule content separately from the query-only index. A dispatch claim is committed before the first send attempt. Duplicate live jobs are checked with a private keyed fingerprint. The queue checks pause, account, destination and lateness again after uploading. Missed and uncertain jobs require review.

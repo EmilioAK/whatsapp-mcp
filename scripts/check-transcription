@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Check the real worker's CLI login and audio model without sending a recording."""
+
+import json
+import os
+import pwd
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main():
+    if os.getuid() != pwd.getpwnam("wa-sync").pw_uid:
+        # The socket is owner-only. Execute the following fixed probe as the
+        # linked device account without a shell or the caller's environment.
+        probe = Path(__file__).read_text()
+        sys.exit(
+            subprocess.run(
+                [
+                    "sudo",
+                    "-n",
+                    "-u",
+                    "wa-sync",
+                    "--",
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    probe,
+                ],
+                check=False,
+            ).returncode
+        )
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(45)
+        conn.connect("/run/wa-voice.sock")
+        conn.sendall(b'{"check":true}\n')
+        result = json.loads(conn.makefile("rb").readline(4096))
+    if result.get("state") != "ready":
+        sys.exit("Voice worker unavailable. Check wa-voice.socket and the Codex login.")
+    print("ChatGPT login OK. Audio model", result["model"])
+
+
+if __name__ == "__main__":
+    main()

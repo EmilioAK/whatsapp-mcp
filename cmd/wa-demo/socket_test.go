@@ -42,6 +42,11 @@ func TestLiveTools(t *testing.T) {
 		{"/healthz", "", "whatsapp"},
 		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, "whatsapp_action"},
 		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, "download_attachment"},
+		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, "stage_attachment"},
+		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, "openai/fileParams"},
+		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, "whatsapp_group"},
+		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, "schedule_message"},
+		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, "list_schedules"},
 		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"resources/list","params":{}}`, attachmentURI},
 		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://whatsapp/attachment-v1.html"}}`, "ui/download-file"},
 	} {

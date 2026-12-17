@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"example.local/whatsapp-mcp/internal/outbox"
 	"go.mau.fi/whatsmeow/types"
 	_ "modernc.org/sqlite"
 )
@@ -19,9 +20,10 @@ import (
 // Keep the WhatsApp device database outside this directory. The reader can
 // only open a projection of this account's messages through the archive API.
 type Index struct {
-	DB    *sql.DB
-	Owner string
-	media *mediaStore
+	DB     *sql.DB
+	Owner  string
+	media  *mediaStore
+	Outbox *outbox.Store
 }
 
 const schema = `
@@ -66,7 +68,7 @@ func Open(ctx context.Context, dir, owner string) (*Index, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err = db.ExecContext(ctx, schema); err == nil {
+	if _, err = db.ExecContext(ctx, schema+voiceSchema+enrichmentSchema); err == nil {
 		_, err = db.ExecContext(ctx, "INSERT OR IGNORE INTO metadata(owner) VALUES(?)", owner)
 	}
 	var ok bool
@@ -178,7 +180,7 @@ func (b *Batch) channel(j, alt types.JID, label string, self bool) string {
 		id = "w" + digest(b.owner + "/" + addr)[:20]
 	}
 	if label == "" {
-		label = "Contact " + id[1:7]
+		label = "Contact " + id[1:min(7, len(id))]
 		if kind == "group" {
 			label = "Group " + id[1:7]
 		}
@@ -195,6 +197,8 @@ func (b *Batch) channel(j, alt types.JID, label string, self bool) string {
 }
 func (b *Batch) block(id string) {
 	b.exec("UPDATE chats SET deny=1 WHERE id=?", id)
+	b.exec("DELETE FROM group_info WHERE chat=?", id)
+	b.exec("DELETE FROM chat_state WHERE chat=?", id)
 	b.exec("DELETE FROM records WHERE chat=?", id)
 }
 func (b *Batch) clear(id string, at time.Time) {
@@ -219,25 +223,38 @@ type entry struct {
 	revision                           int64
 }
 
-func (b *Batch) put(r entry) {
+func (b *Batch) put(r entry) bool {
 	if r.chat == "" || r.mid == "" || r.sent.Unix() <= 0 || r.sent.After(time.Now().Add(24*time.Hour)) || r.sender == "" {
-		return
+		return false
 	}
 	if r.kind == "reaction" && r.text == "" {
 		b.exec("DELETE FROM records WHERE chat=? AND mid=?", r.chat, r.mid)
-		return
+		return false
 	}
 	// Edits can shorten a message, so keep its original chronological position.
 	if r.text == "" {
-		return
+		return false
 	}
-	b.exec(`INSERT INTO records(chat,sent,mine,kind,body,mid,sender,ref,revision)
+	if b.err != nil {
+		return false
+	}
+	res, err := b.tx.Exec(`INSERT INTO records(chat,sent,mine,kind,body,mid,sender,ref,revision)
  SELECT id,?,?,?,?,?,?,?,? FROM chats WHERE id=? AND deny=0 AND cleared<?
  AND NOT EXISTS(SELECT 1 FROM tombstones WHERE chat=? AND mid=?)
  ON CONFLICT(chat,mid) DO UPDATE SET body=excluded.body,kind=excluded.kind,revision=excluded.revision,
  sent=CASE WHEN records.kind='reaction' THEN excluded.sent ELSE min(records.sent,excluded.sent) END
  WHERE excluded.revision>records.revision AND records.mine=excluded.mine AND (records.mine=1 OR records.sender=excluded.sender)`,
 		r.sent.UTC().Truncate(time.Second).Format(time.RFC3339), r.mine, r.kind, trim(r.text, 16384), r.mid, r.sender, r.ref, r.revision, r.chat, r.sent.Unix(), r.chat, r.mid)
+	if err != nil {
+		b.err = err
+		return false
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		b.err = err
+		return false
+	}
+	return n > 0
 }
 func (a *Index) Summary(ctx context.Context) (int64, int64, string, error) {
 	var chats, count int64

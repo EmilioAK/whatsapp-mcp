@@ -79,3 +79,26 @@ func TestRestartBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewAndTranscriptionHealth(t *testing.T) {
+	r := working()
+	r.Phone.VoicePending = 12
+	r.Phone.VoiceUnavailable = 2
+	r.Phone.VoiceComplete = 7
+	assess(&r)
+	if r.Status != "healthy" {
+		t.Fatal("normal backlog reported as failure")
+	}
+	r.Phone.ScheduleReview = 1
+	r.Phone.VoiceIssue = "login"
+	assess(&r)
+	if !slices.Contains(r.Reasons, "scheduled_message_needs_review") || !slices.Contains(r.Reasons, "voice_login_required") {
+		t.Fatal(r.Reasons)
+	}
+	a := Attempts{}
+	for i := range 5 {
+		if len(a.Due(r, time.Now().Add(time.Duration(i)*time.Minute))) > 0 {
+			t.Fatal("restarted for queue problem")
+		}
+	}
+}

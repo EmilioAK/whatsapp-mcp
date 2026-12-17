@@ -35,13 +35,65 @@ in {
     group = "wa-index";
     description = "WhatsApp linked device";
   };
+  # One ephemeral Codex process per verified push-to-talk note. The owner
+  # signs in with the standalone CLI. Mount only its binaries and login,
+  # read-only, inside a fresh private view for each connection. No account
+  # material is copied into the derivation or the WhatsApp service.
+  systemd.sockets.wa-voice = {
+    description = "Private voice transcription socket for wa-sync";
+    wantedBy = [ "sockets.target" ];
+    socketConfig = {
+      ListenStream = "/run/wa-voice.sock";
+      SocketUser = "wa-sync";
+      SocketMode = "0600";
+      Accept = true;
+      MaxConnections = 4; # Three active notes plus service shutdown overlap.
+      RemoveOnStop = true;
+    };
+  };
+  systemd.services."wa-voice@" = {
+    description = "Transcribe one WhatsApp voice note using Codex";
+    environment = {
+      # EmilioAK/codex-transcribe 0.2.0, commit 389823c90c0d2e62f7a4441300e87773107f7df3.
+      WA_TRANSCRIBE = assert builtins.hashFile "sha256" ./codex-transcribe == "6ceacb975c410f88c1a98ff59ad930c521ae090ac8a23d87ddeff8531cc0b583"; "${./codex-transcribe}";
+      WA_PYTHON = "${pkgs.python3}/bin/python3";
+      WA_CODEX = "/home/emilio/.codex/packages/standalone/current/bin/codex";
+      WA_AUTH = "/home/emilio/.codex/auth.json";
+    };
+    serviceConfig = (builtins.removeAttrs common [ "Restart" "RestartSec" ]) // {
+      User = "emilio";
+      Group = "emilio";
+      StandardInput = "socket";
+      StandardOutput = "socket";
+      StandardError = "null";
+      ProtectHome = "tmpfs";
+      BindReadOnlyPaths = [
+        "-/home/emilio/.codex/packages/standalone"
+        "-/home/emilio/.codex/auth.json"
+      ];
+      ProtectProc = "invisible";
+      PrivateIPC = true;
+      InaccessiblePaths = [
+        "-/var/lib/wa-sync" "-/var/lib/wa-index" "-/var/lib/wa-demo"
+        "-/var/lib/wa-events" "-/var/lib/wa-demo-credentials"
+        "-/run/wa-live" "-/run/wa-demo.sock" "-/run/wa-events" "-/run/wa-watch"
+        "-/run/wa-voice.sock" "-/run/dbus" "-/run/systemd/private"
+      ];
+      RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+      ExecStart = "${demo}/bin/wa-voice";
+      TasksMax = 128;
+      MemoryMax = "1G";
+      RuntimeMaxSec = "245s";
+      TimeoutStopSec = "5s";
+    };
+  };
   # Only this service connects to WhatsApp. Its private subdirectory is
   # mode 0700. The broker gets read-only access to the WAL index.
   systemd.services.wa-sync = {
     description = "WhatsApp linked device and private pairing controls";
     wantedBy = [ "multi-user.target" ];
-    wants = [ "network-online.target" ];
-    after = [ "network-online.target" ];
+    wants = [ "network-online.target" "wa-voice.socket" ];
+    after = [ "network-online.target" "wa-voice.socket" ];
     serviceConfig = common // {
       User = "wa-sync";
       Group = "wa-index";

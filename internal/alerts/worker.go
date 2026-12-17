@@ -52,7 +52,7 @@ func (s *server) observe(now time.Time, r monitor.Report) {
 			s.db.FirstFailure = now
 			changed = true
 		}
-		urgent := slices.Contains(reasons, "session_ended") || slices.Contains(reasons, "pairing_required") || slices.Contains(reasons, "sync_failed") || slices.Contains(reasons, "disk_low")
+		urgent := slices.Contains(reasons, "scheduled_message_needs_review") || slices.Contains(reasons, "session_ended") || slices.Contains(reasons, "pairing_required") || slices.Contains(reasons, "sync_failed") || slices.Contains(reasons, "disk_low")
 		if !urgent && now.Sub(s.db.FirstFailure) < 65*time.Second {
 			return
 		}

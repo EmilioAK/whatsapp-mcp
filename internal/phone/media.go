@@ -7,7 +7,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -23,15 +22,18 @@ import (
 	"unicode"
 
 	"example.local/whatsapp-mcp/internal/link"
+	"example.local/whatsapp-mcp/internal/outbox"
 	"go.mau.fi/whatsmeow"
 	e2e "go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/types"
 )
 
-const maxAttachment = 25 << 20
+const maxAttachment = outbox.MaxFile
 const maxChunk = 96 << 10
 
 type mediaStore struct {
+	slots       chan struct{}
+	cache       sync.Mutex
+	recovery    time.Time
 	box         cipher.AEAD
 	mu          sync.Mutex
 	last        map[int64]time.Time
@@ -83,18 +85,20 @@ func (a *Index) EnableMedia(path string) error {
 	if err != nil {
 		return err
 	}
-	a.media = &mediaStore{box: box, last: make(map[int64]time.Time)}
+	a.media = &mediaStore{box: box, slots: make(chan struct{}, 5), last: make(map[int64]time.Time)}
 	return nil
 }
-func safeName(raw, kind, contentType string) string {
-	name := filepath.Base(strings.ReplaceAll(raw, "\\", "/"))
+func cleanLabel(name string) string {
 	name = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
 			return -1
 		}
 		return r
 	}, name)
-	name = trim(name, 200)
+	return trim(name, 200)
+}
+func safeName(raw, kind, contentType string) string {
+	name := cleanLabel(filepath.Base(strings.ReplaceAll(raw, "\\", "/")))
 	if name != "" && name != "." && name != ".." && name != "/" {
 		return name
 	}
@@ -108,7 +112,7 @@ func binding(owner, chat, mid, kind string) []byte {
 // Only the linked device can unseal media keys. The broker reads a separate,
 // limited view of messages. Never retain the whole protobuf or any thumbnail.
 func (b *Batch) retainMedia(r entry, m *e2e.Message) {
-	if b.media == nil || b.err != nil {
+	if b.err != nil {
 		return
 	}
 	var v mediaProto
@@ -133,7 +137,9 @@ func (b *Batch) retainMedia(r entry, m *e2e.Message) {
 		mimeType = "application/octet-stream"
 	}
 	d := descriptor{Name: safeName(name, r.kind, mimeType), MIME: mimeType, Path: v.GetDirectPath(), Size: v.GetFileLength(), Key: v.GetMediaKey(), Hash: v.GetFileSHA256(), EncHash: v.GetFileEncSHA256()}
-	if !d.valid() {
+	b.fileInfo(r, d, m.GetDocumentMessage().GetTitle())
+	b.queueVoice(r, d, m.GetAudioMessage().GetPTT())
+	if b.media == nil || !d.valid() {
 		return
 	}
 	data, err := json.Marshal(d)
@@ -150,6 +156,7 @@ func (d descriptor) valid() bool {
 	return strings.HasPrefix(d.Path, "/") && len(d.Path) < 8192 && len(d.Key) == 32 && len(d.Hash) == 32 && len(d.EncHash) == 32 && d.Size > 0 && d.Size <= 1<<42
 }
 
+var mediaBusy = errors.New("An attachment is already loading. Try again shortly.")
 var noAttachment = errors.New("No eligible attachment with this message ID in this chat.")
 var unavailable = errors.New("Waiting for the original media information. Keep WhatsApp online on your phone and try again shortly.")
 
@@ -174,6 +181,9 @@ func (a *Bridge) lookup(ctx context.Context, x link.AttachmentInput) (target, er
 // immediately before the next message. This is a linked-device protocol request,
 // never a user-visible message to the contact.
 func (a *Bridge) requestOriginal(ctx context.Context, x link.AttachmentInput, t target) error {
+	return a.requestWindow(ctx, x, t, 1)
+}
+func (a *Bridge) requestWindow(ctx context.Context, x link.AttachmentInput, t target, count int) error {
 	media := a.media
 	current := time.Now()
 	for id, last := range media.last {
@@ -187,27 +197,9 @@ func (a *Bridge) requestOriginal(ctx context.Context, x link.AttachmentInput, t 
 	if len(media.last) >= 12 {
 		return unavailable
 	}
-	to := jid(t.addr)
-	if !valid(to) {
-		return noAttachment
-	}
-	var next types.MessageInfo
-	var sent string
-	err := a.DB.QueryRowContext(ctx, `SELECT mid,sent,mine FROM records WHERE chat=? AND kind!='reaction' AND (sent,id)>(?,?) ORDER BY sent,id LIMIT 1`, x.Chat, t.sent, x.Message).Scan(&next.ID, &sent, &next.IsFromMe)
-	next.Chat = to
-	next.Timestamp, _ = time.Parse(time.RFC3339, sent)
-	first := media.last[x.Message].IsZero()
-	var request *e2e.Message
-	if err == nil && first && !next.Timestamp.IsZero() {
-		request = a.Client.BuildHistorySyncRequest(&next, 1)
-	} else if err == nil || errors.Is(err, sql.ErrNoRows) {
-		sender := jid(t.sender)
-		if t.mine {
-			sender = types.EmptyJID
-		}
-		request = a.Client.BuildUnavailableMessageRequest(to, sender, t.mid)
-	} else {
-		return noAttachment
+	request, err := a.recoveryMessage(ctx, x, t, count, media.last[x.Message].IsZero())
+	if err != nil {
+		return err
 	}
 	media.last[x.Message] = current
 	sendCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
@@ -252,9 +244,13 @@ func (a *Bridge) fetch(ctx context.Context, d descriptor, kind string) ([]byte, 
 	if d.Size > maxAttachment {
 		return nil, errors.New("Attachment exceeds the 25 MiB limit.")
 	}
+	a.media.cache.Lock()
 	if a.media.cachedHash == string(d.Hash) && uint64(len(a.media.cachedBytes)) == d.Size {
-		return a.media.cachedBytes, nil
+		data := a.media.cachedBytes
+		a.media.cache.Unlock()
+		return data, nil
 	}
+	a.media.cache.Unlock()
 	mt := map[string]whatsmeow.MediaType{"document": whatsmeow.MediaDocument, "image": whatsmeow.MediaImage, "video": whatsmeow.MediaVideo, "audio": whatsmeow.MediaAudio, "sticker": whatsmeow.MediaImage}[kind]
 	if mt == "" {
 		return nil, noAttachment
@@ -272,6 +268,9 @@ func (a *Bridge) fetch(ctx context.Context, d descriptor, kind string) ([]byte, 
 	}
 	out := boundedFile{file: f, max: int64(d.Size) + 65536}
 	err = a.Client.DownloadMediaWithPathToFile(ctx, d.Path, d.EncHash, d.Hash, d.Key, mt, kind, false, out)
+	if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) {
+		return nil, mediaExpired
+	}
 	if err != nil {
 		return nil, errors.New("WhatsApp could not return a verified copy. The media may have expired.")
 	}
@@ -280,14 +279,16 @@ func (a *Bridge) fetch(ctx context.Context, d descriptor, kind string) ([]byte, 
 	if err != nil || uint64(len(buf)) != d.Size || !bytes.Equal(sum[:], d.Hash) {
 		return nil, errors.New("Attachment size or hash verification failed.")
 	}
+	a.media.cache.Lock()
+	defer a.media.cache.Unlock()
 	a.media.cachedHash = string(d.Hash)
 	a.media.cachedBytes = buf
 	if a.media.clear != nil {
 		a.media.clear.Stop()
 	}
 	a.media.clear = time.AfterFunc(2*time.Minute, func() {
-		a.media.mu.Lock()
-		defer a.media.mu.Unlock()
+		a.media.cache.Lock()
+		defer a.media.cache.Unlock()
 		if a.media.cachedHash == string(sum[:]) {
 			a.media.cachedHash = ""
 			a.media.cachedBytes = nil
@@ -296,20 +297,30 @@ func (a *Bridge) fetch(ctx context.Context, d descriptor, kind string) ([]byte, 
 	return buf, nil
 }
 func (a *Bridge) Attachment(ctx context.Context, x link.AttachmentInput) (link.File, error) {
+	return a.readFile(ctx, x, nil)
+}
+func (a *Bridge) readFile(ctx context.Context, x link.AttachmentInput, whole *[]byte) (link.File, error) {
 	if a.media == nil || x.Chat == "" || x.Message <= 0 || x.Offset < 0 || x.Limit < 0 || x.Limit > maxChunk ||
 		(x.Mode != "download" && x.Mode != "info" && x.Mode != "") {
 		return link.File{}, noAttachment
 	}
-	if !a.media.mu.TryLock() {
-		return link.File{}, errors.New("An attachment is already loading. Try again shortly.")
+	select {
+	case a.media.slots <- struct{}{}:
+		defer func() { <-a.media.slots }()
+	default:
+		return link.File{}, mediaBusy
 	}
-	defer a.media.mu.Unlock()
 	t, err := a.lookup(ctx, x)
 	if err != nil {
 		return link.File{}, err
 	}
 	if len(t.sealed) == 0 {
-		if err = a.requestOriginal(ctx, x, t); err != nil {
+		if !a.media.mu.TryLock() {
+			return link.File{}, mediaBusy
+		}
+		err = a.requestOriginal(ctx, x, t)
+		a.media.mu.Unlock()
+		if err != nil {
 			return link.File{}, err
 		}
 		ticker := time.NewTicker(350 * time.Millisecond)
@@ -346,12 +357,22 @@ func (a *Bridge) Attachment(ctx context.Context, x link.AttachmentInput) (link.F
 		return link.File{}, fmt.Errorf("Offset outside attachment.")
 	}
 	buf, err := a.fetch(ctx, d, t.kind)
+	if errors.Is(err, mediaExpired) && a.requestReupload(ctx, x, t, d) {
+		t, d, err = a.waitReupload(ctx, x, t, d)
+		if err == nil {
+			buf, err = a.fetch(ctx, d, t.kind)
+		}
+	}
 	if err != nil {
 		return link.File{}, err
 	}
 	current, err := a.lookup(ctx, x)
 	if err != nil || !bytes.Equal(current.sealed, t.sealed) {
 		return link.File{}, noAttachment
+	}
+	if whole != nil {
+		*whole = buf
+		return result, nil
 	}
 	end := min(x.Offset+x.Limit, len(buf))
 	result.Data = base64.StdEncoding.EncodeToString(buf[x.Offset:end])

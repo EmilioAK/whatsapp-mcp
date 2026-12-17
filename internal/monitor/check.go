@@ -73,6 +73,23 @@ func assess(r *Report) {
 	if p.Phase != "" && !p.DatabaseOK {
 		add("database_unavailable")
 	}
+	switch p.VoiceIssue {
+	case "login":
+		add("voice_login_required")
+	case "model":
+		add("voice_model_unavailable")
+	case "limit":
+		add("voice_usage_limit")
+	case "":
+	default:
+		add("voice_worker_unavailable")
+	}
+	if p.ScheduleReview > 0 {
+		add("scheduled_message_needs_review")
+	}
+	if p.OutboxFailed {
+		add("outbox_unavailable")
+	}
 	if p.SyncFailed {
 		add("sync_failed")
 	}
@@ -129,7 +146,13 @@ func Check(ctx context.Context) Report {
 		for _, t := range server.Result.Tools {
 			found = append(found, t.Name)
 		}
-		r.BrokerReady = slices.Contains(found, "health") && slices.Contains(found, "execute") && slices.Contains(found, "whatsapp_action") && slices.Contains(found, "download_attachment")
+		r.BrokerReady = true
+		for _, name := range []string{"health", "execute", "whatsapp_action", "download_attachment", "whatsapp_group", "stage_attachment", "schedule_message", "list_schedules"} {
+			if !slices.Contains(found, name) {
+				r.BrokerReady = false
+				break
+			}
+		}
 	})
 	p := r.Phone
 	if r.BrokerReady && p.Connected && p.Authenticated && !p.Paused && !p.SyncFailed && p.DatabaseOK && p.Phase == "connected" {

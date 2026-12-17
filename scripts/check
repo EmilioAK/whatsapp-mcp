@@ -11,6 +11,6 @@ export CGO_ENABLED=0 GOTOOLCHAIN=local
 mkdir -p bin
 go mod verify
 go vet -trimpath ./...
-go build -trimpath -ldflags="-s -w" -o bin/ ./cmd/wa-demo ./cmd/wa-sandbox ./cmd/wa-sync ./cmd/wa-monitor
+go build -trimpath -ldflags="-s -w" -o bin/ ./cmd/wa-demo ./cmd/wa-sandbox ./cmd/wa-sync ./cmd/wa-monitor ./cmd/wa-voice
 export WA_DEMO_BIN="$PWD/bin/wa-demo"
 go test -trimpath -count=1 -v ./... "$@"
