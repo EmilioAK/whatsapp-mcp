@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# No credentials, webhook destinations, request bodies or message data.
+set -euo pipefail
+systemctl is-active --quiet wa-watch.timer
+systemctl is-active --quiet wa-watch.path
+sudo -n curl --noproxy '*' -fsS --max-time 8 --unix-socket /run/wa-demo.sock \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  --data-binary '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"health","arguments":{}}}' \
+  http://localhost/mcp | jq -e '.result.structuredContent |
+  if . == null then error("Missing health tool result")
+  elif .status == "unhealthy" then error(.reasons|join(", ")) else . end'
+sudo -n curl --noproxy '*' -fsS --max-time 4 --unix-socket /run/wa-events/notify.sock http://localhost/summary |
+  jq -e 'if .subscriptions == 0 then "No active health event subscriptions" else . end'

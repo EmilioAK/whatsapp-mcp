@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run from a real Linux user session with a systemd user manager.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if ! command -v go >/dev/null; then
+  exec nix shell nixpkgs#go -c bash "$PWD/scripts/check" "$@"
+fi
+command -v bwrap >/dev/null
+command -v systemd-run >/dev/null
+export CGO_ENABLED=0 GOTOOLCHAIN=local
+mkdir -p bin
+go mod verify
+go vet -trimpath ./...
+go build -trimpath -ldflags="-s -w" -o bin/ ./cmd/wa-demo ./cmd/wa-sandbox ./cmd/wa-sync ./cmd/wa-monitor
+export WA_DEMO_BIN="$PWD/bin/wa-demo"
+go test -trimpath -count=1 -v ./... "$@"

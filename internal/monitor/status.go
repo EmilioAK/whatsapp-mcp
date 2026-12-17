@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	Version   = "0.3.0"
+	Version   = "0.4.0"
 	File      = "/run/wa-watch/health.json"
 	Socket    = "/run/wa-events/notify.sock"
 	EventName = "whatsapp.health_changed"

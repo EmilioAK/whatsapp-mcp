@@ -230,6 +230,7 @@ func (b *Batch) message(id string, e *events.Message) {
 		}
 	}
 	b.put(r)
+	b.retainMedia(r, m)
 }
 func (r *entry) reaction(ref, text string, at int64) {
 	r.kind = "reaction"

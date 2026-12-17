@@ -41,6 +41,9 @@ func TestLiveTools(t *testing.T) {
 	for _, item := range []struct{ path, body, want string }{
 		{"/healthz", "", "whatsapp"},
 		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, "whatsapp_action"},
+		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, "download_attachment"},
+		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"resources/list","params":{}}`, attachmentURI},
+		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://whatsapp/attachment-v1.html"}}`, "ui/download-file"},
 	} {
 		method := "POST"
 		if item.body == "" {

@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Exercise the embedded attachment card in isolated Chromium with synthetic bytes."""
+
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+here = Path(__file__).parent.resolve()
+chrome = shutil.which("chromium") or shutil.which("google-chrome")
+if not chrome:
+    raise SystemExit("Run nix shell nixpkgs#chromium -c ./scripts/check-attachment-ui")
+widget = (here.parent / "cmd/wa-demo/attachment.html").read_text()
+harness = """<!doctype html><meta charset="UTF-8"><style>body{margin:0}iframe{border:none;width:100%;height:130px}pre{margin:4px}</style>
+<iframe></iframe><pre id="result">waiting</pre>
+<script>
+const frame=document.querySelector('iframe');
+const el=document.querySelector('#result');
+const bytes=Uint8Array.from({length:200000},(_,i)=>i%256);
+const name="Product list – Q4.xlsx";
+const target={chatId:'test',messageId:12};
+const info={filename:name, mimeType:"application/octet-stream",sizeBytes:bytes.length,sha256:"HASH"};
+const ok=location.search!=="?corrupt";
+let offset=0, calls=0;
+function send(obj){frame.contentWindow.postMessage({jsonrpc:'2.0',...obj},'*')}
+window.onmessage=e=>{
+ let {method,id,params}=e.data;
+ const result=r=>send({result:r,id});
+ if(method==="ui/initialize") result({hostCapabilities:{downloadFile:{},serverTools:{}}});
+ else if(method==="ui/notifications/initialized"){
+  send({method:"ui/notifications/tool-input",params:{arguments:target}});
+  send({method:"ui/notifications/tool-result",params:{structuredContent:info}});
+  setTimeout(()=>frame.contentDocument.querySelector("button").click(),20);
+ }else if(method==="tools/call"){
+  const a=params.arguments;
+  if(params.name!=="download_attachment" || a.chatId!=="test" || a.messageId!==12 || a.offset!==offset || a.mode!=="download" || a.limit>98304)throw Error("arguments");
+  const part=bytes.slice(a.offset,a.offset+a.limit);
+  if(!ok)part[0]=1;
+  offset+=part.length;calls++;
+  result({structuredContent:{...info,dataBase64:btoa(Array.from(part,b=>String.fromCharCode(b)).join("")),nextOffset:offset===bytes.length?undefined:offset}});
+ }else if(method==="ui/download-file"){
+  const file=params.contents[0].resource, data=atob(file.blob);
+  el.textContent=ok && calls===3 && data.length===bytes.length && bytes.every((b,i)=>data.charCodeAt(i)===b) && decodeURIComponent(file.uri)==="file:///"+name ? "PASS • verified three chunks and filename" : "FAIL";
+  result({});
+ }
+};
+setInterval(()=>{if(!ok && calls===3 && frame.contentDocument.querySelector("button span")?.textContent==="Try again") el.textContent="PASS • rejected corrupt file";},150);
+frame.srcdoc=SRC;
+</script>"""
+
+doc = harness.replace(
+    "HASH", hashlib.sha256(bytes(i % 256 for i in range(200000))).hexdigest()
+).replace("=SRC;", "=" + json.dumps(widget).replace("</", "<\\/") + ";")
+with tempfile.TemporaryDirectory() as d:
+    p = Path(d) / "card.html"
+    p.write_text(doc)
+    for test in ("", "?corrupt"):
+        cmd = [
+            str(chrome),
+            "--headless=new",
+            "--disable-sync",
+            "--disable-background-networking",
+            "--no-first-run",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--user-data-dir=" + d + "/profile",
+            "--window-size=620,220",
+            "--virtual-time-budget=3000",
+            "--dump-dom",
+            p.as_uri() + test,
+        ]
+        r = subprocess.run(cmd, capture_output=True, timeout=30, check=False)
+        message = re.search(r'<pre id="result">(.*?)</pre>', r.stdout.decode())
+        if r.returncode or not message or not message.group(1).startswith("PASS"):
+            raise SystemExit("Attachment UI failed: " + (test or "valid"))
+        print(message.group(1))

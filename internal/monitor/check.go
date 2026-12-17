@@ -129,7 +129,7 @@ func Check(ctx context.Context) Report {
 		for _, t := range server.Result.Tools {
 			found = append(found, t.Name)
 		}
-		r.BrokerReady = slices.Contains(found, "health") && slices.Contains(found, "execute") && slices.Contains(found, "whatsapp_action")
+		r.BrokerReady = slices.Contains(found, "health") && slices.Contains(found, "execute") && slices.Contains(found, "whatsapp_action") && slices.Contains(found, "download_attachment")
 	})
 	p := r.Phone
 	if r.BrokerReady && p.Connected && p.Authenticated && !p.Paused && !p.SyncFailed && p.DatabaseOK && p.Phase == "connected" {

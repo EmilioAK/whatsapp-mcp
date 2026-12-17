@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Read one attachment through the live MCP. No phone/database credentials."""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("chat_id")
+    parser.add_argument("message_id", type=int)
+    parser.add_argument(
+        "--save-to",
+        type=Path,
+        help="existing output directory, otherwise metadata only",
+    )
+    args = parser.parse_args()
+    client = [
+        "sudo",
+        "-n",
+        "-u",
+        "wa-tunnel",
+        "--",
+        shutil.which("curl"),
+        "--noproxy",
+        "*",
+        "--unix-socket",
+        "/run/wa-demo.sock",
+        "--max-time",
+        "29",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "-H",
+        "Content-Type: application/json",
+        "-H",
+        "Accept: application/json, text/event-stream",
+        "--data-binary",
+        "@-",
+        "http://localhost/mcp",
+    ]
+
+    def request(mode, offset=0):
+        params = {
+            "name": "download_attachment",
+            "arguments": {
+                "chatId": args.chat_id,
+                "messageId": args.message_id,
+                "mode": mode,
+                "offset": offset,
+            },
+        }
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        response = json.loads(
+            subprocess.run(
+                client,
+                input=json.dumps(body).encode(),
+                stdout=subprocess.PIPE,
+                check=True,
+            ).stdout
+        )
+        if response.get("error"):
+            raise SystemExit(response["error"].get("message", "MCP error"))
+        result = response["result"]
+        if result.get("isError"):
+            raise SystemExit(result["content"][0]["text"])
+        return result["structuredContent"]
+
+    info = request("info")
+    print(
+        json.dumps({k: info[k] for k in ("filename", "sizeBytes", "mimeType")}),
+        flush=True,
+    )
+    if not args.save_to:
+        return
+    size = info["sizeBytes"]
+    name = info["filename"]
+    if not 0 < size <= 25 * 1024**2:
+        raise SystemExit("Outside the supported size range")
+    if (
+        name in ("", ".", "..")
+        or Path(name).name != name
+        or "\\" in name
+        or not name.isprintable()
+    ):
+        raise SystemExit("Unsafe filename")
+    if name.startswith("."):
+        name = "attachment" + name
+    target = args.save_to.resolve(strict=True) / name
+    if os.path.lexists(target):
+        raise SystemExit("File already exists. Choose a different directory.")
+    digest = hashlib.sha256()
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".wa-part-") as part:
+        while part.tell() < size:
+            result = request("download", part.tell())
+            if not all(
+                info[k] == result.get(k)
+                for k in ("filename", "sizeBytes", "mimeType", "sha256")
+            ):
+                raise SystemExit("File metadata changed")
+            data = base64.b64decode(result["dataBase64"], validate=True)
+            if not data or part.tell() + len(data) > size:
+                raise SystemExit("Invalid file length")
+            digest.update(data)
+            part.write(data)
+            if result.get("nextOffset", size) != part.tell():
+                raise SystemExit("Bad continuation offset")
+        if digest.hexdigest() != info["sha256"]:
+            raise SystemExit("Integrity check failed")
+        part.flush()
+        os.fsync(part.fileno())
+        os.link(part.name, target)
+    print("Verified SHA-256 and saved", target)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,6 @@
+/bin/
+/result
+*.db
+*.db-*
+*.sqlite*
+*.env

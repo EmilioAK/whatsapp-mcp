@@ -65,6 +65,31 @@ func (s *service) bridgeHandler() http.Handler {
 	mux.HandleFunc("POST /state", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(s.access())
 	})
+	mux.HandleFunc("POST /attachment", func(w http.ResponseWriter, r *http.Request) {
+		var x link.FileRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&x) != nil || decoder.Decode(new(any)) != io.EOF {
+			w.WriteHeader(400)
+			return
+		}
+		state := s.access()
+		if !state.Ready || state.Epoch != x.Epoch {
+			_ = json.NewEncoder(w).Encode(link.FileResponse{Error: link.Closed.Error()})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 21*time.Second)
+		defer cancel()
+		file, err := s.Attachment(ctx, x.Input)
+		if end := s.access(); !end.Ready || end.Epoch != x.Epoch || end.Index != state.Index {
+			err = link.Closed
+		}
+		if err != nil {
+			_ = json.NewEncoder(w).Encode(link.FileResponse{Error: err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(link.FileResponse{File: file})
+	})
 	mux.HandleFunc("POST /action", func(w http.ResponseWriter, r *http.Request) {
 		var x link.Request
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 48<<10))
@@ -254,6 +279,9 @@ func run() error {
 		return fmt.Errorf("index initialization: %T", err)
 	}
 	defer index.DB.Close()
+	if err := index.EnableMedia(private + "/media.key"); err != nil {
+		return fmt.Errorf("private attachment store: %T", err)
+	}
 	cli := whatsmeow.NewClient(device, nil)
 	cli.EmitAppStateEventsOnFullSync = true
 	cli.InitialAutoReconnect = len(devices) > 0

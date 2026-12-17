@@ -21,6 +21,7 @@ import (
 type Index struct {
 	DB    *sql.DB
 	Owner string
+	media *mediaStore
 }
 
 const schema = `
@@ -36,6 +37,9 @@ CREATE TABLE IF NOT EXISTS records(
  id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL REFERENCES chats(id), sent TEXT NOT NULL,
  mine INTEGER NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, mid TEXT NOT NULL,
  sender TEXT NOT NULL, ref TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, UNIQUE(chat,mid));
+CREATE TABLE IF NOT EXISTS attachments(
+ record INTEGER PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
+ sealed BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS by_chat ON records(chat,sent DESC,id DESC);
 CREATE INDEX IF NOT EXISTS by_date ON records(sent DESC,id DESC);
 CREATE INDEX IF NOT EXISTS by_ref ON records(chat,ref);
@@ -81,6 +85,7 @@ type Batch struct {
 	err   error
 	owner string
 	chat  map[string]string
+	media *mediaStore
 }
 
 func (a *Index) Write(ctx context.Context, f func(*Batch)) error {
@@ -89,7 +94,7 @@ func (a *Index) Write(ctx context.Context, f func(*Batch)) error {
 		return err
 	}
 	defer tx.Rollback()
-	b := &Batch{tx: tx, owner: a.Owner, chat: map[string]string{}}
+	b := &Batch{tx: tx, owner: a.Owner, media: a.media, chat: map[string]string{}}
 	f(b)
 	b.exec("UPDATE metadata SET updated=?", time.Now().UTC().Format(time.RFC3339))
 	if b.err != nil {

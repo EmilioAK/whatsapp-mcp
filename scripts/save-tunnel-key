@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Run as the personal VPS user. Secret input is read only from a terminal.
+set +x
+set -euo pipefail
+umask 077
+dir="$HOME/.agents/secrets"
+test -d "$dir" || { echo "Run this as your normal VPS user." >&2; exit 1; }
+read -r -s -p 'Paste the OpenAI API key, then press Enter: ' key </dev/tty
+printf '\n'
+if [[ ! $key =~ ^sk-[A-Za-z0-9_-]+$ || $key == sk-admin-* ]]; then
+  echo 'Expected a regular OpenAI secret key, starting with sk-.' >&2
+  exit 1
+fi
+temp="$(mktemp "$dir/.wa-key.XXXXXX")"
+trap 'unlink "$temp" 2>/dev/null || true' EXIT
+printf 'OPENAI_API_KEY=%s\n' "$key" > "$temp"
+unset key
+mv -T "$temp" "$dir/whatsapp-demo.env"
+trap - EXIT
+echo 'Saved whatsapp-demo.env. Follow DEPLOYMENT.md to rotate the systemd credential.'

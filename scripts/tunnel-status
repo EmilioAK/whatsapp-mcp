@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Summarize the live client without showing credentials, IDs or request bodies.
+set -euo pipefail
+systemctl is-active --quiet wa-demo.service
+systemctl is-active --quiet wa-demo-tunnel.service
+started=$(systemctl show wa-demo-tunnel.service --property=ActiveEnterTimestamp --value)
+client=(sudo -n curl --noproxy '*' -fsS --max-time 4 --unix-socket /run/wa-demo-tunnel/health.sock)
+"${client[@]}" 'http://localhost/health?details=true' | jq -e '{
+    ready,live, controlPlane:.components["control-plane"].state,
+    startupProbe:.components.mcp.details.startup_probe.state
+  } | if .ready and .live and .startupProbe=="succeeded" then . else error(.) end'
+# This client tracks protocol discovery in /health for stdio children only.
+# For HTTP, count accepted uploads by method. These are transport receipts.
+"${client[@]}" http://localhost/metrics | awk '
+/^commands_poll_last_successful_timestamp_seconds/ {
+ if ($NF > 0) print "Seconds since last successful poll", systime()-int($NF)
+ else print "First poll still pending"
+}
+/^commands_polled_total[ {]/ { received += $NF }
+/^command_end_to_end_latency_milliseconds_count\{/ && /channel="main"/ &&
+  /latency_type="poll_to_response"/ && /tunnel_service_status="200"/ {
+  if (/request_method="(initialize|server\/discover)"/) discovery += $NF
+  if (/request_method="tools\/list"/) list += $NF
+  if (/request_method="tools\/call"/) calls += $NF
+}
+END {
+  print "Commands received through tunnel since start", received+0
+  print "Remote responses accepted by OpenAI"
+  print "  initialize or server/discover", discovery+0
+  print "  tools/list", list+0
+  print "  tools/call", calls+0
+}'
+echo "Latest broker calls since tunnel start (including local tests)"
+sudo -n journalctl -u wa-demo.service -b --since="$started" --no-pager -o short-iso -n 100 |
+  awk '/execute (synthetic|whatsapp) ok=(true|false) queries=[0-9]+ rows=[0-9]+$/ { print; found=1 }
+       END { if (!found) print "No recent calls" }' | tail -n 4

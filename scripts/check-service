@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Run in a normal login session. Each request runs as the private tunnel user.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+socket=/run/wa-demo.sock
+test -S "$socket"
+client=(sudo -n -u wa-tunnel -- "$(command -v curl)" --noproxy '*' --unix-socket "$socket" --max-time 12 --fail --silent --show-error)
+source_name=$("${client[@]}" http://localhost/healthz | jq -er 'select(.ready) | .source')
+if curl --noproxy '*' --unix-socket "$socket" --max-time 3 --silent --fail http://localhost/healthz >/dev/null; then
+  echo 'Unexpected access from login account (or run as root).' >&2
+  exit 1
+fi
+
+call_mcp() {
+  "${client[@]}" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+   --data-binary @- http://localhost/mcp
+}
+execute() {
+  jq -Rs '{jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"execute",arguments:{code:.}}}' | call_mcp
+}
+
+if [[ "$source_name" == whatsapp ]]; then
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"socket-check","version":"1"}}}' |
+    call_mcp | jq -e '.result.serverInfo.name == "whatsapp"' >/dev/null
+  printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' |
+    call_mcp | jq -e '.result.tools | length == 4 and any(.[]; .name=="download_attachment" and .annotations.readOnlyHint) and any(.[]; .name=="health" and .annotations.readOnlyHint) and any(.[]; .name=="execute" and .annotations.readOnlyHint) and any(.[]; .name=="whatsapp_action" and .annotations.destructiveHint and (.annotations.readOnlyHint|not))' >/dev/null
+  printf '%s\n' '() => {const a=wa.chats({limit:5}).items;return {sample:a.length,readable:a.filter(c=>wa.messages({chatId:c.id,limit:1}).items.length===1).length}}' |
+    execute | jq -e 'if .result.isError then
+      if (.result.content[0].text | contains("offline, paused or not linked")) then "MCP ready, account access locked" else error("Live read failed") end
+      else .result.structuredContent | if .source=="whatsapp" and .result.sample==.result.readable then . else error("Unexpected live result") end end'
+  echo 'PASS: private socket, live MCP metadata and account access check'
+  exit 0
+fi
+test "$source_name" = synthetic
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"socket-check","version":"1"}}}' \
+  | call_mcp | jq -e '.result.serverInfo.name == "whatsapp-synthetic"' >/dev/null
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+  | call_mcp | jq -e '.result.tools | length == 1 and .[0].name == "execute" and .[0].annotations.readOnlyHint' >/dev/null
+execute < examples/inbox.js | jq -e '.result.structuredContent | .source == "synthetic" and .queries == 5 and ([.result[].name] == ["Sam","Dana"])' >/dev/null
+execute < examples/payments.js | jq -e '.result.structuredContent | .rows == 138 and .result[0].matchingDays == 2' >/dev/null
+printf '%s\n' '() => wa.messages({chatId:"c1",sql:"x"})' | execute | jq -e '.result.isError' >/dev/null
+printf '%s\n' '() => wa.search({anyOf:["spare keys"]}).items' | execute | jq -e '.result.structuredContent.result[0].id == 12' >/dev/null
+echo 'PASS: socket access, MCP initialization and listing, inbox, paged search, invalid request and recovery'

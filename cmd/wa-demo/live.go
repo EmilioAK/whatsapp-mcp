@@ -32,7 +32,7 @@ func liveServer(runner string) *mcp.Server {
 			fmt.Fprintf(os.Stderr, "health status=%s\n", report.Status)
 			return nil, report, nil
 		})
-	desc := "Search your linked WhatsApp account. Synced direct and group messages only. Read-only snapshot at request time. Media has captions or type labels.\n" + help[strings.Index(help, "Pass JavaScript"):]
+	desc := "Search your linked WhatsApp account. Synced direct and group messages only. Read-only snapshot at request time. Media has captions or type labels. For a requested file use download_attachment with the chat ID and message ID.\n" + help[strings.Index(help, "Pass JavaScript"):]
 	desc = strings.Replace(desc, "wa.chats({", "wa.contacts({name?,limit?,offset?}) -> {items:[{name,phone,chatId?}],nextOffset?}, match names or numbers already synced.\nwa.chats({", 1)
 	desc = strings.Replace(desc, "kind,text}", "kind,text,sender,replyTo?:number}", 1)
 	mcp.AddTool(server, &mcp.Tool{Name: "execute", Description: desc, Annotations: &mcp.ToolAnnotations{
@@ -72,6 +72,7 @@ func liveServer(runner string) *mcp.Server {
 		}
 		return nil, output{"whatsapp", a.Now(), data, r.Queries, r.Rows}, nil
 	})
+	addAttachment(server, service)
 	mcp.AddTool(server, &mcp.Tool{Name: "whatsapp_action", Description: actionHelp, Annotations: &mcp.ToolAnnotations{
 		ReadOnlyHint: false, DestructiveHint: new(true), OpenWorldHint: new(true), IdempotentHint: false,
 	}}, func(ctx context.Context, _ *mcp.CallToolRequest, in link.Action) (*mcp.CallToolResult, link.Result, error) {

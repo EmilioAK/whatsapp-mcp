@@ -74,7 +74,11 @@ func (c *Client) call(ctx context.Context, route string, body any, dest any) err
 	if resp.StatusCode != 200 {
 		return Closed
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(dest)
+	var max int64 = 4096
+	if route == "attachment" {
+		max = 160 << 10
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, max)).Decode(dest)
 }
 func (c *Client) Check(ctx context.Context) (State, error) {
 	var s State

@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WhatsApp attachment</title>
+<style>
+  :root{font:14px/1.45 system-ui,sans-serif;color-scheme:light dark;--green:light-dark(#116347,#80e2bb)}
+  *{box-sizing:border-box}
+  body{margin:0;background:transparent;color:light-dark(#172722,#f2f6f4)}
+  main{display:flex;align-items:center;gap:14px;padding:17px}
+  .page{flex:none;display:grid;place-items:center;width:45px;height:53px;clip-path:polygon(0 0,70% 0,100% 25%,100% 100%,0 100%);background:light-dark(#e2f5ed,#163f32);color:var(--green);border-radius:6px;position:relative;font-size:10px;font-weight:750;letter-spacing:.5px;padding-top:10px}
+  .page:before{content:"";position:absolute;top:0;right:0;width:14px;height:14px;background:var(--green);opacity:.28;border-bottom-left-radius:4px}
+  section{flex:auto;min-width:0}
+  strong{display:block;font-weight:600;overflow-wrap:anywhere;unicode-bidi:isolate}
+  small{display:block;margin-top:3px;font-size:12px;color:light-dark(#54605b,#bcc6c2)}
+  button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:39px;padding:9px 16px;border:0;border-radius:22px;font:inherit;font-weight:550;cursor:pointer;background:var(--green);color:light-dark(white,#092d23)}
+  button:disabled{opacity:.55;cursor:default}
+  button:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+  @media(max-width:410px){main{flex-wrap:wrap}section{flex-basis:70%}button{width:100%}}
+</style>
+<main>
+  <div class="page" id="ext" aria-hidden="true">FILE</div>
+  <section><strong id="name" dir="auto">WhatsApp attachment</strong><small id="status" role="status">Reading file details…</small></section>
+  <button type="button" disabled><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span>Download</span></button>
+</main>
+<script>
+"use strict";
+const button = document.querySelector("button");
+const label = button.querySelector("span");
+const statusLine = document.querySelector("#status");
+const waiting = new Map();
+let info, target, capabilities, sequence = 0;
+const maxBytes = 25 * 1024 * 1024;
+
+function rpc(method, params) {
+  const id = ++sequence;
+  return new Promise((resolve,reject) => {
+    const timeout = setTimeout(() => { waiting.delete(id); reject(new Error("Timed out")); },35000);
+    waiting.set(id, msg => {
+      clearTimeout(timeout);
+      waiting.delete(id);
+      if (msg.error) reject(new Error("Host request failed"));
+      else resolve(msg.result);
+    });
+    parent.postMessage({jsonrpc:"2.0",id,method,params},"*");
+  });
+}
+function accept(input,output) {
+  if (input?.chatId && Number.isSafeInteger(input.messageId) && !target)
+    target = {chatId:input.chatId, messageId:input.messageId};
+  if (!info && output?.filename && /^[a-f0-9]{64}$/.test(output.sha256) && Number.isSafeInteger(output.sizeBytes)) {
+    info = output;
+    document.querySelector("#name").textContent = info.filename;
+    const ext = /\.([a-z0-9]{1,5})$/i.exec(info.filename)?.[1];
+    if (ext) document.querySelector("#ext").textContent = ext.toUpperCase();
+    statusLine.textContent = info.sizeBytes > maxBytes ? "Exceeds the 25 MiB download limit" :
+      info.sizeBytes.toLocaleString() + " bytes · WhatsApp";
+  }
+  if (target && info && info.sizeBytes > 0 && info.sizeBytes <= maxBytes && !button.dataset.busy)
+    button.disabled = false;
+}
+window.addEventListener("message", event => {
+  const msg = event.data;
+  if (parent === window || event.source !== parent || msg?.jsonrpc !== "2.0") return;
+  if (msg.id !== undefined && !msg.method) waiting.get(msg.id)?.(msg);
+  if (msg.method === "ui/notifications/tool-input") accept(msg.params?.arguments);
+  if (msg.method === "ui/notifications/tool-result") accept(msg.params?._meta?.attachmentTarget,msg.params?.structuredContent);
+});
+if (parent !== window) {
+  rpc("ui/initialize", {appInfo:{name:"WhatsApp attachment",version:"1.0.0"},appCapabilities:{},protocolVersion:"2026-01-26"})
+    .then(host => {
+      capabilities = host.hostCapabilities;
+      parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}},"*");
+    }).catch(() => {});
+}
+function readGlobals() {
+  const host = window.openai;
+  if (host) accept(host.toolResponseMetadata?.attachmentTarget || host.toolInput,host.toolOutput);
+}
+window.addEventListener("openai:set_globals",readGlobals);
+readGlobals();
+
+async function fetchFile() {
+  const bytes = new Uint8Array(info.sizeBytes);
+  let offset = 0;
+  while (offset < bytes.length) {
+    const args = {...target,mode:"download",offset,limit:98304};
+    const result = window.openai?.callTool
+      ? await window.openai.callTool("download_attachment",args)
+      : await rpc("tools/call",{name:"download_attachment",arguments:args});
+    const part = result?.structuredContent ?? result;
+    if (result?.isError || !part?.dataBase64 || part.sha256 !== info.sha256 ||
+        part.sizeBytes !== bytes.length || part.filename !== info.filename) throw new Error("File changed");
+    const chunk = atob(part.dataBase64);
+    if (!chunk.length || offset + chunk.length > bytes.length) throw new Error("Bad size");
+    for (let i=0; i<chunk.length; i++) bytes[offset++] = chunk.charCodeAt(i);
+    if ((part.nextOffset ?? bytes.length) !== offset) throw new Error("Incomplete file");
+    statusLine.textContent = "Downloading · " + Math.floor(100 * offset / bytes.length) + "%";
+  }
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+  if (Array.from(hash,n=>n.toString(16).padStart(2,"0")).join("") !== info.sha256)
+    throw new Error("Invalid hash");
+  return bytes;
+}
+async function save(bytes) {
+  const name = info.filename.replace(/[\\/\u0000-\u001f]/g,"_");
+  const mimeType = "application/octet-stream";
+  if (capabilities?.downloadFile) {
+    let binary = "";
+    for (let i=0; i<bytes.length; i+=16384) binary += String.fromCharCode(...bytes.subarray(i,i+16384));
+    const resource = {uri:"file:///"+encodeURIComponent(name),mimeType,blob:btoa(binary)};
+    const reply = await rpc("ui/download-file",{contents:[{type:"resource",resource}]});
+    if (reply?.isError) throw new Error("Host declined download");
+    return;
+  }
+  const a = document.createElement("a");
+  a.download = name;
+  a.href = URL.createObjectURL(new Blob([bytes],{type:mimeType}));
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href),60000);
+}
+button.onclick = async () => {
+  if (button.disabled) return;
+  button.disabled = true;
+  button.dataset.busy = "1";
+  label.textContent = "Loading…";
+  statusLine.textContent = "Retrieving from WhatsApp…";
+  try {
+    const bytes = await fetchFile();
+    await save(bytes);
+    statusLine.textContent = info.sizeBytes.toLocaleString() + " bytes · SHA-256 verified";
+    label.textContent = "Download again";
+  } catch {
+    statusLine.textContent = "Couldn’t download. Check the WhatsApp link and retry.";
+    label.textContent = "Try again";
+  } finally {
+    delete button.dataset.busy;
+    button.disabled = false;
+  }
+};
+</script>
+</html>

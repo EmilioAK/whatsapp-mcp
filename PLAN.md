@@ -1,0 +1,51 @@
+# WhatsApp MCP architecture
+
+## 1 · Local execution and isolation — implemented
+
+The current executable supports stdio and an inherited systemd Unix socket. Only the broker can query the in-memory fixture. Each execute call creates one worker, carries out up to 32 individual reads, returns a single bounded result and destroys that worker.
+
+```text
+MCP client ── stdio or Unix socket ──► wa-demo
+                           │
+                           ├── parameterized SELECTs ──► live snapshot or synthetic fixture
+                           │
+                           └── bounded JSON pipes ◄──► one wa-sandbox process
+                                                       └── goja + bounded read methods
+```
+
+**Execution boundary.** The broker starts a transient user unit with [systemd-run](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html). The source is passed over a pipe, never in the command line. [Bubblewrap](https://github.com/containers/bubblewrap) supplies separate user, PID, network, mount, IPC and UTS namespaces. It drops capabilities, prevents nested user namespaces and sets a read-only root containing just the static worker. The worker checks its root and environment before accepting input.
+
+**Kernel restrictions.** The worker applies an x86-64 [seccomp](https://man7.org/linux/man-pages/man2/seccomp.2.html) allowlist synchronized across its Go threads. The filter allows Go runtime operations, existing pipe I/O and same-process thread creation. It denies file opens, socket creation, executable launches and new processes. The worker tests file reads, creation, and internet and Unix socket creation before every call. If any check fails it exits. There is no fallback to executing user code in the broker.
+
+**Database boundary.** One private JavaScript closure translates the read methods to JSON. The broker rechecks operation names, arguments, allowed filters, page sizes, return size and cumulative budgets even if a worker sends hand-written protocol frames. It opens a query-only SQLite handle. In live mode the separate linked-device daemon owns the writer. The script never gets a path, raw SQL endpoint, Go object or WhatsApp key.
+
+| Enforced at | Starting limits |
+|---|---|
+| MCP and broker | 8 KiB source, two simultaneous workers per broker, four-second total deadline |
+| JavaScript | 1.5-second interrupt, 256 stack frames, no host timers, no source map loading |
+| Linux unit | Three-second runtime, one CPU worth of quota, 96 MiB memory, no swap, 16 tasks |
+| Query protocol | 4 KiB arguments, 32 reads, 500 delivered rows, 512 KiB cumulative query data, 128 KiB per frame |
+| Tool answer | 16 KiB JSON value and at most 32 levels of nesting, plus MCP and result metadata |
+
+The service manager's [runtime limit](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) remains active when JavaScript execution is blocked in a native call. The [memory cgroup](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html) provides a hard stop independently of the Go heap target.
+
+**Residual risk.** The sandbox shares the host kernel. The prototype passed the tests described in the test record. It has not undergone an independent security audit. An authorized script can return anything it is permitted to read, including private text. A response size cap cannot prevent repeated extraction. Message content can also influence the model after a result is returned. Keep the fixture in place until the next two stages pass.
+
+
+## 2 · Private tunnel
+
+The [NixOS deployment](DEPLOYMENT.md) uses three service accounts. OpenAI's tunnel client accepts commands from the configured personal organization and workspace. It connects to a private systemd socket. Only the tunnel account can use this socket without root privileges. The MCP broker has no external network. The tunnel can forward both read and write calls. It does not expose the pairing interface.
+
+## 3 · Live reads
+
+The broker checks the linked device state and obtains a per-connection epoch from the private bridge socket. It opens a read-only transaction on the matching SQLite WAL database and checks its owner. All JavaScript queries in a single call see that snapshot. Before returning a result the broker checks that the same device and epoch remain active. Pause, disconnect and logout invalidate the epoch. Two simultaneous sandboxes share the available slots. Unlinked devices cannot provide a live result. No fixture fallback is enabled.
+
+The linked device processes history batches, incoming messages, companion activity, edits, revocations and deletion events. Duplicate history rows share a chat and WhatsApp message ID. The index maintains SQLite FTS5 using triggers. Tombstones prevent replay of a deleted message. Contact and group names are best effort. History and live events can arrive out of order. An incomplete sync, a phone number alias change or a missed removal event can leave incomplete, duplicate or stale records. The VPS stores a decrypted index and separate private device credentials. Both persist across NixOS upgrades.
+
+## 4 · Actions
+
+The separate MCP tool sends a single validated command to wa-sync. It resolves a local chat ID, checks the message belongs to that chat and constructs the WhatsApp request. For a new direct message it can instead use an exact international number. JavaScript has no write method. The tool is marked destructive and open-world for ChatGPT. The server relies on the private tunnel and ChatGPT's tool permission settings for authorization. There is no per-user database, custom OAuth server or independent phone confirmation for individual actions.
+
+## 5 · Operations
+
+Review [service checks and shutdown](DEPLOYMENT.md) and [test results](TESTS.md). A NixOS rollback alone does not revoke a linked device or erase its archive. Pause access before changing tunnel membership or testing another account.
