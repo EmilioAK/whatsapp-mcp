@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WhatsApp · Private link</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#153832;background:#f3f6f2;font:16px/1.5 system-ui,sans-serif}
+main{width:min(100%,510px);margin:clamp(12px,4vh,58px) auto;padding:0 16px}
+header{display:flex;align-items:center;gap:10px;font-weight:650;font-size:15px;margin-bottom:16px}
+svg{background:#08775a;border-radius:12px;padding:8px}header span{font-size:12px;color:#516c62;margin-left:auto}
+section{background:white;border:1px solid #dfe8de;border-radius:22px;padding:clamp(16px,5vw,28px);box-shadow:0 8px 26px #145a4210}
+h1{font-size:26px;letter-spacing:-.7px;margin:0 0 8px}p{margin:0 0 12px;color:#42655a}
+#qr{width:min(100%,38vh,354px);display:block;margin:auto;image-rendering:pixelated}
+button{border:0;border-radius:12px;width:100%;padding:14px;background:#09694f;color:white;font:600 16px system-ui;cursor:pointer;margin-top:8px}
+[hidden]{display:none!important}aside{font-size:13px;color:#526960;padding:14px 5px}small{display:block;color:#567266}
+#stats{display:flex;gap:40px;padding:20px 0;margin:16px 0;border-block:1px solid #dfe8de}strong{font-size:28px;display:block;font-variant-numeric:tabular-nums}#state{color:#077052;font-weight:600;margin:0}
+</style>
+<main><header><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round"><path d="M5 18a9 9 0 1 1 4 2L3 22z"/><path d="M8 10h8m-8 4h5"/></svg>WhatsApp <span>Private VPS</span></header>
+<section>
+<h1 id="title">Connecting…</h1>
+<p id="detail"></p>
+<img id="qr" hidden alt="Private WhatsApp linking QR code">
+<div id="stats" hidden><div><strong id="chats"></strong>Chats</div><div><strong id="messages"></strong>Messages</div></div>
+<p id="state" aria-live="polite"></p>
+<small id="last"></small>
+<button id="go" hidden></button>
+</section>
+<aside>Linking enables search and actions across synced chats through your personal ChatGPT tunnel. Anyone with access to that tunnel can use these tools, including sending and deleting messages. Keep the code private. To disconnect, remove this device in WhatsApp.</aside>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+let previous=-1,initial=true,busy=false;
+async function post(route) {
+ const result=await fetch('/'+route,{method:'POST'});
+ if(!result.ok)throw Error();
+}
+async function refresh(){
+ if(busy)return;busy=true;
+ try{
+  const res=await fetch('/status',{cache:'no-store'});if(!res.ok)throw Error();
+  const s=await res.json(),phase=s.phase,live=phase==='connected',scan=phase==='scan';
+  if(initial&&phase==='unlinked'){initial=false;await post('pair')}
+  initial=false;
+  el('title').textContent=({connected:'WhatsApp linked',unlinked:'Link WhatsApp',scan:'Scan with your phone',starting:'Getting a code…',expired:'Code expired',offline:'Device disconnected',linking:'Finishing setup…',reconnecting:'Reconnecting…'})[phase];
+  el('detail').textContent=live?'Your VPS is receiving messages and available history. Counts update as chats sync.':phase==='offline'?'Check Linked devices in WhatsApp.':phase==='linking'||phase==='reconnecting'?'Waiting for WhatsApp.':'On your phone, open WhatsApp → Settings (or ⋮) → Linked devices → Link a device.';
+  if(scan && previous!==s.generation){previous=s.generation;el('qr').src='/qr?v='+previous}
+  el('qr').hidden=!scan;
+  if(!scan)el('qr').removeAttribute('src');
+  el('stats').hidden=!live;
+  for(const k of ['chats','messages'])el(k).textContent=(s[k]??0).toLocaleString();
+  el('last').textContent=live&&s.last?'Last sync '+new Date(s.last).toLocaleString():'';
+  el('state').textContent=s.failed?'Index error. ChatGPT access suspended.':live?s.paused?'ChatGPT access paused':'ChatGPT search and actions enabled':scan?'Code refreshes automatically.':'';
+  const go=el('go');go.hidden=!['expired','unlinked','connected'].includes(phase)||s.failed;
+  go.textContent=!live?'Get a new code':s.paused?'Resume ChatGPT access':'Pause ChatGPT access';
+  go.onclick=async()=>{go.disabled=true;try{await post(!live?'pair':s.paused?'access/resume':'access/pause');await refresh()}catch{location.reload()}finally{go.disabled=false}};
+ }catch{el('state').textContent='Waiting for the local service…';el('qr').hidden=true;el('go').hidden=true}
+ finally{busy=false}
+}
+el('qr').onerror=()=>{previous=-1};
+refresh();setInterval(refresh,1800);
+</script>
+</html>

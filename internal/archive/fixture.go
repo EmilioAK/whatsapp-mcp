@@ -1,5 +1,4 @@
-// Package archive uses only fictional messages, in a fresh in-memory SQLite
-// database. There is intentionally no path, DSN or credential option.
+// Package archive serves either an isolated synthetic database or a read-only live snapshot.
 package archive
 
 import (
@@ -13,9 +12,18 @@ import (
 
 const AsOf = "2026-12-16T11:00:00Z"
 
-type Archive struct{ db *sql.DB }
+type Archive struct {
+	db    *sql.DB
+	tx    *sql.Tx
+	clock time.Time
+}
 
-func (a *Archive) Close() error { return a.db.Close() }
+func (a *Archive) Close() error {
+	if a.tx != nil {
+		_ = a.tx.Rollback()
+	}
+	return a.db.Close()
+}
 
 func New(ctx context.Context, large bool) (*Archive, error) {
 	db, err := sql.Open("sqlite", ":memory:")
@@ -27,7 +35,7 @@ func New(ctx context.Context, large bool) (*Archive, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Archive{db}, nil
+	return &Archive{db: db}, nil
 }
 
 func seed(ctx context.Context, db *sql.DB, large bool) error {

@@ -1,4 +1,4 @@
-// wa-demo is a stdio or socket-activated MCP server. Its data is always synthetic.
+// wa-demo is a stdio or socket-activated MCP server. Live access requires the systemd socket.
 package main
 
 import (
@@ -52,8 +52,12 @@ func main() {
 func run() error {
 	eval := flag.Bool("eval", false, "read one JavaScript function on stdin and print its result")
 	activated := flag.Bool("systemd-socket", false, "serve MCP on a single inherited systemd Unix socket")
+	live := flag.Bool("live", false, "use the local WhatsApp service (requires --systemd-socket)")
 	large := flag.Bool("large", false, "add 100,000 older synthetic messages to the 14 examples")
 	flag.Parse()
+	if *live && (!*activated || *large || *eval) {
+		return fmt.Errorf("live mode requires only --systemd-socket")
+	}
 	if *eval && *activated {
 		return fmt.Errorf("choose either --eval or --systemd-socket")
 	}
@@ -110,7 +114,10 @@ func run() error {
 		if _, err := call(ctx, "() => wa.chats({limit:1}).items.length"); err != nil {
 			return fmt.Errorf("worker self-test failed: %w", err)
 		}
-		return serveSocket(ctx, server)
+		if *live {
+			server = liveServer(filepath.Join(filepath.Dir(exe), "wa-sandbox"))
+		}
+		return serveSocket(ctx, server, *live)
 	}
 	return server.Run(ctx, &mcp.StdioTransport{MaxLineLength: 1 << 16})
 }

@@ -148,7 +148,7 @@ func (b *Broker) exchange(ctx context.Context, input io.Writer, output io.Reader
 				}
 			}
 			return Result{}, errors.New("execution failed")
-		case "chats", "messages", "search", "context":
+		case "chats", "contacts", "messages", "search", "context":
 			result.Queries++
 			if result.Queries > wire.MaxQueries {
 				return Result{}, errors.New("query limit exceeded (32)")

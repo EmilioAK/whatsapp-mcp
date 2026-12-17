@@ -15,7 +15,7 @@ import (
 
 // Only systemd may provide the listener. The .socket unit controls which
 // local account may connect. Never fall back to binding an IP address.
-func serveSocket(ctx context.Context, server *mcp.Server) error {
+func serveSocket(ctx context.Context, server *mcp.Server, live bool) error {
 	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) || os.Getenv("LISTEN_FDS") != "1" {
 		return errors.New("expected a single systemd listener")
 	}
@@ -34,8 +34,8 @@ func serveSocket(ctx context.Context, server *mcp.Server) error {
 	}
 
 	srv := &http.Server{
-		Handler: handler(server), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second,
-		WriteTimeout: 12 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
+		Handler: handler(server, live), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second,
+		WriteTimeout: 28 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
 	}
 	done := make(chan struct{})
 	go func() {
@@ -48,7 +48,7 @@ func serveSocket(ctx context.Context, server *mcp.Server) error {
 			return
 		}
 	}()
-	fmt.Fprintln(os.Stderr, "synthetic MCP ready on inherited Unix socket, sandbox self-test passed")
+	fmt.Fprintln(os.Stderr, "MCP ready on inherited Unix socket, sandbox self-test passed")
 	err = srv.Serve(l)
 	close(done)
 	if errors.Is(err, http.ErrServerClosed) {
@@ -57,13 +57,17 @@ func serveSocket(ctx context.Context, server *mcp.Server) error {
 	return err
 }
 
-func handler(server *mcp.Server) http.Handler {
+func handler(server *mcp.Server, live bool) http.Handler {
 	m := http.NewServeMux()
 	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	m.Handle("/mcp", http.MaxBytesHandler(transport, 64<<10))
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if live {
+			_, _ = w.Write([]byte(`{"ready":true,"source":"whatsapp"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"ready":true,"source":"synthetic"}`))
 	})
 	return m

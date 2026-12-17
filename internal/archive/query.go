@@ -24,12 +24,14 @@ type messageFilter struct {
 	SkipReactions bool   `json:"skipReactions"`
 }
 type message struct {
-	ID     int64  `json:"id"`
-	ChatID string `json:"chatId"`
-	At     string `json:"at"`
-	FromMe bool   `json:"fromMe"`
-	Kind   string `json:"kind"`
-	Text   string `json:"text"`
+	Sender  string `json:"sender,omitempty"`
+	ReplyTo int64  `json:"replyTo,omitempty"`
+	ID      int64  `json:"id"`
+	ChatID  string `json:"chatId"`
+	At      string `json:"at"`
+	FromMe  bool   `json:"fromMe"`
+	Kind    string `json:"kind"`
+	Text    string `json:"text"`
 }
 type chat struct {
 	ID   string `json:"id"`
@@ -45,7 +47,7 @@ type page[T any] struct {
 var invalid = errors.New("invalid parameters for read-only method")
 var failed = errors.New("archive query failed")
 
-func (b *bounds) normalize() error {
+func (b *bounds) normalize(asOf string) error {
 	if b.Limit == 0 {
 		b.Limit = 20
 	}
@@ -61,7 +63,7 @@ func (b *bounds) normalize() error {
 		if err != nil || n < 1 || n > 3660 {
 			return invalid
 		}
-		t, _ = time.Parse(time.RFC3339, AsOf)
+		t, _ = time.Parse(time.RFC3339, asOf)
 		t = t.AddDate(0, 0, -n)
 	} else {
 		var err error
@@ -89,16 +91,67 @@ func validType(s string) bool { return s == "" || s == "direct" || s == "group" 
 
 func (a *Archive) Query(ctx context.Context, op string, args []byte) (json.RawMessage, int, error) {
 	switch op {
+	case "contacts":
+		// Only surface numbers already present on this linked device. No remote
+		// directory lookup, and no LID is ever represented as a phone number.
+		var p struct {
+			Name   string `json:"name"`
+			Limit  int    `json:"limit"`
+			Offset int    `json:"offset"`
+		}
+		if a.tx == nil || wire.Strict(args, &p) != nil || len(p.Name) > 80 {
+			return nil, 0, invalid
+		}
+		b := bounds{Limit: p.Limit, Offset: p.Offset}
+		if b.normalize(a.Now()) != nil {
+			return nil, 0, invalid
+		}
+		rows, err := a.query(ctx, `
+   WITH phones AS (
+    SELECT addr FROM names WHERE addr LIKE '%@s.whatsapp.net'
+    UNION SELECT addr FROM aliases WHERE addr LIKE '%@s.whatsapp.net'
+   ), contacts AS (
+    SELECT COALESCE(c.id,'') AS id,
+      '+'||substr(p.addr,1,instr(p.addr,'@')-1) AS phone,
+      COALESCE(n.value,c.name,'') AS label
+    FROM phones p LEFT JOIN names n ON n.addr=p.addr
+    LEFT JOIN aliases a ON a.addr=p.addr LEFT JOIN chats c ON c.id=a.chat
+    WHERE COALESCE(c.deny,0)=0
+   )
+   SELECT id,phone,CASE WHEN label GLOB 'Contact ??????' OR label='' THEN phone ELSE label END AS display
+    FROM contacts WHERE instr(lower(label),lower(?))>0 OR instr(phone,?)>0
+    ORDER BY display COLLATE NOCASE,phone LIMIT ? OFFSET ?`, p.Name, p.Name, b.Limit+1, b.Offset)
+		if err != nil {
+			return nil, 0, failed
+		}
+		defer rows.Close()
+		type person struct {
+			ChatID string `json:"chatId,omitempty"`
+			Phone  string `json:"phone"`
+			Name   string `json:"name"`
+		}
+		list := make([]person, 0, b.Limit)
+		for rows.Next() {
+			var v person
+			if rows.Scan(&v.ChatID, &v.Phone, &v.Name) != nil {
+				return nil, 0, failed
+			}
+			list = append(list, v)
+		}
+		if rows.Err() != nil {
+			return nil, 0, failed
+		}
+		return finish(list, b)
 	case "chats":
 		var p struct {
 			bounds
 			Type string `json:"type"`
 			Name string `json:"name"`
 		}
-		if wire.Strict(args, &p) != nil || !validType(p.Type) || p.normalize() != nil || len(p.Name) > 80 {
+		if wire.Strict(args, &p) != nil || !validType(p.Type) || p.normalize(a.Now()) != nil || len(p.Name) > 80 {
 			return nil, 0, invalid
 		}
-		rows, err := a.db.QueryContext(ctx, `
+		rows, err := a.query(ctx, `
    WITH activity AS (
      SELECT c.id,c.name,c.type,
        (SELECT sent FROM messages WHERE chat=c.id ORDER BY sent DESC,id DESC LIMIT 1) last
@@ -149,10 +202,10 @@ func (a *Archive) Query(ctx context.Context, op string, args []byte) (json.RawMe
 			p = q.messageFilter
 			chatType = q.Type
 		}
-		if p.normalize() != nil || len(p.ChatID) > 64 {
+		if p.normalize(a.Now()) != nil || len(p.ChatID) > 64 {
 			return nil, 0, invalid
 		}
-		query := "SELECT m.id,m.chat,m.sent,m.mine,m.kind,m.body FROM messages m"
+		query := "SELECT m.* FROM messages m"
 		var values []any
 		if op == "search" {
 			query += " JOIN idx ON idx.rowid=m.id JOIN chats c ON c.id=m.chat WHERE idx MATCH ?"
@@ -200,7 +253,7 @@ func (a *Archive) Query(ctx context.Context, op string, args []byte) (json.RawMe
 }
 
 func (a *Archive) messages(ctx context.Context, b bounds, query string, params ...any) (json.RawMessage, int, error) {
-	rows, err := a.db.QueryContext(ctx, query, params...)
+	rows, err := a.query(ctx, query, params...)
 	if err != nil {
 		return nil, 0, failed
 	}
@@ -208,7 +261,11 @@ func (a *Archive) messages(ctx context.Context, b bounds, query string, params .
 	messages := make([]message, 0, b.Limit)
 	for rows.Next() {
 		var m message
-		if rows.Scan(&m.ID, &m.ChatID, &m.At, &m.FromMe, &m.Kind, &m.Text) != nil {
+		targets := []any{&m.ID, &m.ChatID, &m.At, &m.FromMe, &m.Kind, &m.Text}
+		if a.tx != nil {
+			targets = append(targets, &m.Sender, &m.ReplyTo)
+		}
+		if rows.Scan(targets...) != nil {
 			return nil, 0, failed
 		}
 		messages = append(messages, m)

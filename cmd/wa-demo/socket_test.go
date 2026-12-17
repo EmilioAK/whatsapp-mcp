@@ -10,11 +10,11 @@ import (
 
 func TestPrivateSocket(t *testing.T) {
 	t.Setenv("LISTEN_PID", "0")
-	if serveSocket(t.Context(), nil) == nil {
+	if serveSocket(t.Context(), nil, false) == nil {
 		t.Fatal("accepted missing socket")
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
-	h := handler(server)
+	h := handler(server, false)
 	for _, tc := range []struct {
 		method, path, body string
 		status             int
@@ -32,6 +32,27 @@ func TestPrivateSocket(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestLiveTools(t *testing.T) {
+	h := handler(liveServer("/unused"), true)
+	for _, item := range []struct{ path, body, want string }{
+		{"/healthz", "", "whatsapp"},
+		{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, "whatsapp_action"},
+	} {
+		method := "POST"
+		if item.body == "" {
+			method = "GET"
+		}
+		r := httptest.NewRequest(method, "http://localhost"+item.path, strings.NewReader(item.body))
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), item.want) || strings.Contains(w.Body.String(), "synthetic") {
+			t.Fatalf("bad live metadata %s", w.Body.String())
 		}
 	}
 }
