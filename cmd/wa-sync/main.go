@@ -33,15 +33,16 @@ const pausedFile = private + "/paused"
 
 type service struct {
 	*phone.Bridge
-	ctx          context.Context
-	mu           sync.Mutex
-	epoch, phase string
-	qr           []byte
-	generation   int
-	paused       bool
-	linked       bool
-	failed       bool
-	writes       chan struct{}
+	ctx             context.Context
+	mu              sync.Mutex
+	epoch, phase    string
+	qr              []byte
+	generation      int
+	paused          bool
+	linked          bool
+	failed          bool
+	keepAliveFailed bool
+	writes          chan struct{}
 }
 
 func token() string { var x [16]byte; rand.Read(x[:]); return hex.EncodeToString(x[:]) }
@@ -60,6 +61,7 @@ func (s *service) access() link.State {
 
 func (s *service) bridgeHandler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("POST /state", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(s.access())
 	})
@@ -93,9 +95,11 @@ func (s *service) bridgeHandler() http.Handler {
 func (s *service) event(event any) {
 	switch event.(type) {
 	case *events.Connected:
+		defer notifyChange()
 		s.mu.Lock()
 		s.linked = true
 		s.phase = "connected"
+		s.keepAliveFailed = false
 		s.qr = nil
 		s.epoch = token()
 		s.mu.Unlock()
@@ -107,7 +111,17 @@ func (s *service) event(event any) {
 				log.Print("Contact or group name refresh incomplete")
 			}
 		}()
+	case *events.KeepAliveTimeout, *events.KeepAliveRestored:
+		_, bad := event.(*events.KeepAliveTimeout)
+		s.mu.Lock()
+		changed := bad != s.keepAliveFailed
+		s.keepAliveFailed = bad
+		s.mu.Unlock()
+		if changed {
+			notifyChange()
+		}
 	case *events.Disconnected:
+		defer notifyChange()
 		s.mu.Lock()
 		if s.linked && s.phase != "offline" {
 			s.phase = "reconnecting"
@@ -115,6 +129,7 @@ func (s *service) event(event any) {
 		s.epoch = token()
 		s.mu.Unlock()
 	case events.PermanentDisconnect:
+		defer notifyChange()
 		s.mu.Lock()
 		s.qr = nil
 		s.phase = "offline"
@@ -124,6 +139,9 @@ func (s *service) event(event any) {
 	default:
 		if err := s.Handle(s.ctx, event); err != nil && s.ctx.Err() == nil {
 			s.mu.Lock()
+			if !s.failed {
+				defer notifyChange()
+			}
 			s.failed = true
 			s.epoch = token()
 			s.mu.Unlock()

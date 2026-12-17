@@ -12,6 +12,7 @@ import (
 	"example.local/whatsapp-mcp/internal/archive"
 	"example.local/whatsapp-mcp/internal/broker"
 	"example.local/whatsapp-mcp/internal/link"
+	"example.local/whatsapp-mcp/internal/monitor"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -24,7 +25,13 @@ Use the action name without parentheses and pass each argument as its own field.
 func liveServer(runner string) *mcp.Server {
 	service := link.New(link.Socket)
 	slots := make(chan struct{}, 2)
-	server := mcp.NewServer(&mcp.Implementation{Name: "whatsapp", Version: "0.2.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "whatsapp", Version: monitor.Version}, nil)
+	mcp.AddTool(server, &mcp.Tool{Name: "health", Description: "Read current service health without reading any chats. Returns WhatsApp connection, authentication, synchronization and database checks, disk space, tunnel and installed software versions. Healthy or intentionally paused needs no outage alert. A quiet inbox or old lastIndexWrite alone does not mean sync failed.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: new(false), OpenWorldHint: new(false)}},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, monitor.Report, error) {
+			report := monitor.Read(monitor.File, time.Now())
+			fmt.Fprintf(os.Stderr, "health status=%s\n", report.Status)
+			return nil, report, nil
+		})
 	desc := "Search your linked WhatsApp account. Synced direct and group messages only. Read-only snapshot at request time. Media has captions or type labels.\n" + help[strings.Index(help, "Pass JavaScript"):]
 	desc = strings.Replace(desc, "wa.chats({", "wa.contacts({name?,limit?,offset?}) -> {items:[{name,phone,chatId?}],nextOffset?}, match names or numbers already synced.\nwa.chats({", 1)
 	desc = strings.Replace(desc, "kind,text}", "kind,text,sender,replyTo?:number}", 1)

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"example.local/whatsapp-mcp/internal/monitor"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -61,7 +62,11 @@ func handler(server *mcp.Server, live bool) http.Handler {
 	m := http.NewServeMux()
 	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
-	m.Handle("/mcp", http.MaxBytesHandler(transport, 64<<10))
+	var endpoint http.Handler = transport
+	if live {
+		endpoint = withEvents(endpoint, monitor.Socket)
+	}
+	m.Handle("/mcp", http.MaxBytesHandler(endpoint, 64<<10))
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if live {

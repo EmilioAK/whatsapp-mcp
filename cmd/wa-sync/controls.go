@@ -114,6 +114,7 @@ func (s *service) controls() http.Handler {
 			return
 		}
 		s.epoch = token()
+		notifyChange()
 		w.WriteHeader(204)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
