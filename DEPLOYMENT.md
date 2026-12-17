@@ -10,9 +10,11 @@ The service requests a full sync. The phone determines the available history. It
 
 ## ChatGPT access
 
-The private [WhatsApp plugin](https://chatgpt.com/settings/plugins-settings) uses the existing **WhatsApp Demo** tunnel. Its supplied PNG icon identifies the new plugin. The legacy plugin is still installed on the same live backend. Both have real action tools. The private pause button controls both connections. The server sends `source: whatsapp` with a successful live read. A cached description mentioning synthetic data can be stale. For future changes, open [ChatGPT plugin settings](https://chatgpt.com/settings/plugins-settings) → **WhatsApp** → **Refresh tools**. In the plugin details, check for [all eight tools](FEATURES.md). ChatGPT retains its existing tool approval policy. See [OpenAI's custom server guide](https://developers.openai.com/api/docs/guides/custom-mcp-server) and [usage examples](README.md).
+The private [WhatsApp plugin](https://chatgpt.com/settings/plugins-settings) uses the existing **WhatsApp Demo** tunnel. Its supplied PNG icon identifies the new plugin. The legacy plugin is still installed on the same live backend. Both have real action tools. The private pause button controls both connections. The server sends `source: whatsapp` with a successful live read. A cached description mentioning synthetic data can be stale. For future changes, open [ChatGPT plugin settings](https://chatgpt.com/settings/plugins-settings) → **WhatsApp** → **Refresh tools**. In the plugin details, check for [all nine tools](FEATURES.md). ChatGPT retains its existing tool approval policy. See [OpenAI's custom server guide](https://developers.openai.com/api/docs/guides/custom-mcp-server) and [usage examples](README.md).
 
 The trust boundary is the personal tunnel and the VPS. There is no separate per-user OAuth layer or server-side interactive approval. A caller authorized to use this tunnel can invoke all live tools, including downloading, sending and deleting. Keep the organization and workspace private and review action requests in ChatGPT. Never publish or share this plugin with another workspace. Returned data is available to ChatGPT. The SQLite files are ordinary files on the VPS. Treat administrator access, disk images and backups as sensitive.
+
+The event list should include `whatsapp.health_changed` and `whatsapp.messages_ready`. The second one requires a [separate watch](PUSH.md). The server exposes the reader and message event together when `messagePush = true` in `nixos/service.nix`. The private switch also enables the device-side queue. To roll back, cancel the message watches, set the flag to false and rebuild the personal host. Existing health subscriptions continue using their original file. The switch leaves previously stored rows in place. A later re-enable can resume unexpired watches that were never cancelled.
 
 ## Attachment privacy
 
@@ -50,7 +52,8 @@ Use `./scripts/recover-metadata retry-voice` once if a temporary download or ser
 | `wa-demo.socket` | root owns the socket, group `wa-tunnel` | Provides `/run/wa-demo.sock` with mode 0660 |
 | `wa-demo.service` | `wa-demo` | Uses a read-only index snapshot for Code Mode and forwards downloads and explicit actions to wa-sync |
 | `wa-watch.timer` and `wa-watch.path` | root | Run the [local monitor](MONITORING.md) every minute and on link changes |
-| `wa-events.service` | `wa-events` | Verify subscriptions and deliver signed health events |
+| `wa-events.service` | `wa-events` | Verify subscriptions and deliver signed health and message events from separate registries |
+| `wa-sync.socket` | `wa-events`, mode 0600 | Local lifecycle, delivery notices and acknowledgements over `/run/wa-message-events.sock`. The device process inherits its listener from systemd. |
 | `wa-demo-tunnel.service` | `wa-tunnel` | Polls OpenAI over outbound HTTPS and forwards requests over the private socket |
 | `/run/wa-demo-tunnel/health.sock` | `wa-tunnel` | Serves local health and metrics inside a mode-0700 directory |
 
@@ -65,6 +68,7 @@ From this project directory on the VPS, run the following in a normal login sess
 ```bash
 ./scripts/tunnel-status
 ./scripts/check-service
+./scripts/check-push
 ```
 
 The status helper checks the client and shows the latest broker calls. The service test runs locally as the tunnel account. It checks access denial for the login account, MCP initialization, the live tool descriptions and a counts-only sample or locked state. These local checks generate broker log entries, so compare timestamps with the tunnel metrics when verifying a ChatGPT request.
@@ -101,7 +105,7 @@ For rotation, create a replacement key in the same project with the same restric
 ./scripts/tunnel-status
 ```
 
-For a deliberate maintenance shutdown, stop automatic repair first with `sudo systemctl stop wa-watch.timer wa-watch.path wa-watch.service`, then run `sudo systemctl stop wa-demo-tunnel.service`. The external availability check can still report an outage. Restart the monitor with `sudo systemctl start wa-watch.timer wa-watch.path` once the services are back. To stop local serving too, run `sudo systemctl stop wa-demo.socket wa-demo.service wa-sync.service wa-voice.socket`. These units are configured to return on boot. For a permanent shutdown, disconnect the plugin, remove the module import from the personal host and switch NixOS generations. Revoke the dedicated key and remove the tunnel only when no other service needs them.
+For a deliberate maintenance shutdown, stop automatic repair first with `sudo systemctl stop wa-watch.timer wa-watch.path wa-watch.service`, then run `sudo systemctl stop wa-demo-tunnel.service`. The external availability check can still report an outage. Restart the monitor with `sudo systemctl start wa-watch.timer wa-watch.path` once the services are back. To stop local serving too, run `sudo systemctl stop wa-demo.socket wa-demo.service wa-events.service wa-sync.socket wa-sync.service wa-voice.socket`. These units are configured to return on boot. For a permanent shutdown, disconnect the plugin, remove the module import from the personal host and switch NixOS generations. Revoke the dedicated key and remove the tunnel only when no other service needs them.
 
 
 Unlinking does not erase the local archive or older backups. There is no automatic expiration. Keep the database, WAL and SHM files together and stop services before administrative maintenance. A new pairing uses a separate device-specific archive.

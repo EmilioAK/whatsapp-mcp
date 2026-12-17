@@ -22,6 +22,9 @@ client=(sudo -n curl --noproxy '*' -fsS --max-time 4 --unix-socket /run/wa-demo-
   if (/request_method="(initialize|server\/discover)"/) discovery += $NF
   if (/request_method="tools\/list"/) list += $NF
   if (/request_method="tools\/call"/) calls += $NF
+  if (/request_method="events\/list"/) events += $NF
+  if (/request_method="events\/subscribe"/) subscribed += $NF
+  if (/request_method="events\/unsubscribe"/) unsubscribed += $NF
 }
 END {
   print "Commands received through tunnel since start", received+0
@@ -29,6 +32,9 @@ END {
   print "  initialize or server/discover", discovery+0
   print "  tools/list", list+0
   print "  tools/call", calls+0
+  print "  events/list", events+0
+  print "  events/subscribe", subscribed+0
+  print "  events/unsubscribe", unsubscribed+0
 }'
 echo "Latest broker calls since tunnel start (including local tests)"
 sudo -n journalctl -u wa-demo.service -b --since="$started" --no-pager -o short-iso -n 100 |

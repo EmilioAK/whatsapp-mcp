@@ -93,11 +93,23 @@ func (b *Batch) historyState(id string, c *hs.Conversation) {
 		c.GetMarkedAsUnread(), t*1000, id, c.GetUnreadCount(), id)
 }
 
-func (b *Batch) incoming(r entry) {
+func (b *Batch) incoming(r entry, mentions []string) {
 	if r.mine || r.kind == "reaction" || r.revision != 0 {
 		return
 	}
 	b.state(r.chat)
+	if b.push != nil && b.liveSelf != nil && b.err == nil {
+		mentioned := false
+		for _, raw := range mentions {
+			if b.liveSelf(jid(raw)) {
+				mentioned = true
+				break
+			}
+		}
+		var added bool
+		added, b.err = b.push.Enqueue(b.tx, r.chat, r.mid, mentioned)
+		b.queued = b.queued || added
+	}
 	b.exec(`INSERT OR IGNORE INTO unread_messages(record,chat)
  SELECT r.id,r.chat FROM records r JOIN chat_state s ON s.chat=r.chat
  WHERE r.chat=? AND r.mid=? AND s.read_through<?`, r.chat, r.mid, r.sent.Unix())

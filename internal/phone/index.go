@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"example.local/whatsapp-mcp/internal/outbox"
+	"example.local/whatsapp-mcp/internal/push"
 	"go.mau.fi/whatsmeow/types"
 	_ "modernc.org/sqlite"
 )
@@ -24,6 +25,7 @@ type Index struct {
 	Owner  string
 	media  *mediaStore
 	Outbox *outbox.Store
+	Push   *push.Store
 }
 
 const schema = `
@@ -83,11 +85,14 @@ func Open(ctx context.Context, dir, owner string) (*Index, error) {
 }
 
 type Batch struct {
-	tx    *sql.Tx
-	err   error
-	owner string
-	chat  map[string]string
-	media *mediaStore
+	tx       *sql.Tx
+	err      error
+	owner    string
+	chat     map[string]string
+	media    *mediaStore
+	push     *push.Store
+	liveSelf func(types.JID) bool
+	queued   bool
 }
 
 func (a *Index) Write(ctx context.Context, f func(*Batch)) error {
@@ -96,13 +101,19 @@ func (a *Index) Write(ctx context.Context, f func(*Batch)) error {
 		return err
 	}
 	defer tx.Rollback()
-	b := &Batch{tx: tx, owner: a.Owner, media: a.media, chat: map[string]string{}}
+	b := &Batch{tx: tx, owner: a.Owner, media: a.media, chat: map[string]string{}, push: a.Push}
 	f(b)
 	b.exec("UPDATE metadata SET updated=?", time.Now().UTC().Format(time.RFC3339))
 	if b.err != nil {
 		return b.err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if b.queued {
+		b.push.Wake()
+	}
+	return nil
 }
 func (b *Batch) exec(q string, args ...any) {
 	if b.err == nil {

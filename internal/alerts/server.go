@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"example.local/whatsapp-mcp/internal/monitor"
+	"example.local/whatsapp-mcp/internal/push"
 )
 
 const dbFile = "/var/lib/wa-events/subscriptions.json"
@@ -37,11 +38,12 @@ type storage struct {
 	LastSuccess, LastFailure string
 }
 type server struct {
-	mu      sync.Mutex
-	changes sync.Mutex
-	db      storage
-	file    string
-	deliver sendFunc
+	mu       sync.Mutex
+	changes  sync.Mutex
+	db       storage
+	file     string
+	deliver  sendFunc
+	messages *messageHub
 }
 
 func open(file string) (*server, error) {
@@ -70,6 +72,9 @@ func (s *server) summary(now time.Time) monitor.Delivery {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := monitor.Delivery{LastSuccess: s.db.LastSuccess, LastFailure: s.db.LastFailure}
+	if s.messages != nil {
+		s.messages.summary(&out, now)
+	}
 	for _, sub := range s.db.Subscriptions {
 		if now.Before(sub.Expires) {
 			out.Active++
@@ -117,10 +122,17 @@ func response(q rpc, result object, code int, reason string) object {
 }
 func (s *server) handle(ctx context.Context, q rpc, now time.Time) object {
 	if q.Method == "events/list" {
-		return response(q, catalog(), 0, "")
+		c := catalog()
+		if s.messages != nil {
+			c["events"] = append(c["events"].([]object), push.Definition())
+		}
+		return response(q, c, 0, "")
 	}
 	if q.Method != "events/subscribe" && q.Method != "events/unsubscribe" {
 		return response(q, nil, -32601, "method")
+	}
+	if q.Params.Name == push.EventName && s.messages != nil {
+		return s.messages.handle(ctx, q, now)
 	}
 	d := q.Params.Delivery
 	if q.Params.Name != monitor.EventName || len(q.Params.Arguments) != 0 || d.Mode != "webhook" {
@@ -194,6 +206,14 @@ func (s *server) handle(ctx context.Context, q rpc, now time.Time) object {
 }
 func (s *server) mux() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /active", func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256))
+		if err != nil || s.messages == nil || !push.ValidToken(string(data)) || !s.messages.active(string(data)) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	})
 	mux.HandleFunc("GET /summary", func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(s.summary(time.Now())) })
 	mux.HandleFunc("POST /rpc", func(w http.ResponseWriter, r *http.Request) {
 		var q rpc
@@ -220,6 +240,15 @@ func Run(ctx context.Context) error {
 	s, err := open(dbFile)
 	if err != nil {
 		return err
+	}
+	if os.Getenv("WA_MESSAGE_PUSH") == "1" {
+		s.messages, err = openMessages(ctx, messageFile, push.Socket, send)
+		if err != nil {
+			// Preserve health delivery if the separate message registry is broken.
+			log.Print("message registry unavailable")
+		} else {
+			s.messages.start()
+		}
 	}
 	_ = os.Remove(monitor.Socket)
 	l, err := net.Listen("unix", monitor.Socket)

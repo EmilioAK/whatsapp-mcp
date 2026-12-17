@@ -26,6 +26,13 @@ func (s *service) health(w http.ResponseWriter, r *http.Request) {
 	var ownerOK bool
 	err := s.DB.QueryRowContext(ctx, "SELECT owner=? AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='idx'),updated FROM metadata", s.Owner).Scan(&ownerOK, &p.LastIndexWrite)
 	p.DatabaseOK = err == nil && ownerOK
+	if s.Push != nil {
+		if stats, e := s.Push.Stats(ctx); e == nil {
+			p.Inbox = &stats
+		} else {
+			p.InboxFailed = true
+		}
+	}
 	if s.Outbox != nil {
 		p.ScheduleReview, err = s.Outbox.Problems(ctx)
 		p.OutboxFailed = err != nil

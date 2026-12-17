@@ -1,4 +1,4 @@
-// Package alerts handles the personal tunnel's one public event type. Its
+// Package alerts handles signed events for the personal tunnel. Its
 // process has no access to the message index or WhatsApp / tunnel credentials.
 package alerts
 
@@ -113,6 +113,10 @@ var client = &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Re
 type sendFunc func(context.Context, subscription, string, []byte) (int, []byte)
 
 func send(ctx context.Context, s subscription, id string, body []byte) (int, []byte) {
+	return sendVia(ctx, client, s, id, body)
+}
+
+func sendVia(ctx context.Context, transport *http.Client, s subscription, id string, body []byte) (int, []byte) {
 	if !allowedURL(s.URL) || key(s.Secret) == nil || len(body) > 256*1024 {
 		return 400, nil
 	}
@@ -131,7 +135,7 @@ func send(ctx context.Context, s subscription, id string, body []byte) (int, []b
 	req.Header.Set("webhook-timestamp", ts)
 	req.Header.Set("webhook-signature", sig)
 	req.Header.Set("X-MCP-Subscription-Id", s.ID)
-	res, err := client.Do(req)
+	res, err := transport.Do(req)
 	if err != nil {
 		return 0, nil
 	}

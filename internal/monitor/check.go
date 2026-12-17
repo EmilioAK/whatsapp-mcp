@@ -112,6 +112,9 @@ func assess(r *Report) {
 	if r.Events.LastFailure > r.Events.LastSuccess && r.Events.Pending > 0 {
 		add("event_delivery_failed")
 	}
+	if p.InboxFailed || p.Inbox != nil && !r.Events.MessageReady {
+		add("message_push_unavailable")
+	}
 	r.Status = "healthy"
 	if len(r.Reasons) > 0 {
 		r.Status = "unhealthy"
@@ -147,6 +150,9 @@ func Check(ctx context.Context) Report {
 			found = append(found, t.Name)
 		}
 		r.BrokerReady = true
+		if r.Phone.Inbox != nil && !slices.Contains(found, "read_message_batch") {
+			r.BrokerReady = false
+		}
 		for _, name := range []string{"health", "execute", "whatsapp_action", "download_attachment", "whatsapp_group", "stage_attachment", "schedule_message", "list_schedules"} {
 			if !slices.Contains(found, name) {
 				r.BrokerReady = false

@@ -115,6 +115,9 @@ func (a *Bridge) Handle(ctx context.Context, event any) error {
 		}
 	case *events.Message:
 		f = func(b *Batch) {
+			// A positive live marker keeps both history sync and local sends out
+			// of the notification path even if library metadata changes.
+			b.liveSelf = a.isSelf
 			i := e.Info
 			alt := i.SenderAlt
 			if i.IsFromMe {
@@ -267,7 +270,7 @@ func (b *Batch) message(id string, e *events.Message) {
 	}
 	changed := b.put(r)
 	if changed && e.SourceWebMsg == nil && e.UnavailableRequestID == "" {
-		b.incoming(r)
+		b.incoming(r, ci.GetMentionedJID())
 	}
 	b.retainMedia(r, m)
 	details.Forwarded = ci.GetIsForwarded()

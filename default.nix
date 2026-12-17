@@ -2,7 +2,7 @@
 
 pkgs.buildGoModule {
   pname = "whatsapp-mcp-demo";
-  version = "0.5.0";
+  version = "0.6.0";
 
   # Allowlist build inputs. Exclude local binaries, examples and any state.
   src = pkgs.lib.fileset.toSource {

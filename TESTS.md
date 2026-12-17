@@ -1,5 +1,18 @@
 # Code Mode test record
 
+## December 17, 2026 · 0.6.0
+
+`WA_TEST_MEMORY=1 ./scripts/check` passed module verification, Go vet, 57 top-level tests and 48 subtests, including the Linux sandbox and its memory cap. The optional external voice API fixture test `TestSyntheticCodex` skipped because its audio clips were absent. The race detector passed all ten tested command and internal packages. The NixOS package checks passed.
+
+- Synthetic device events covered all five modes, exact timer boundaries, budget limits, overlapping digests, restart, transaction rollback, duplicate inserts, retry identity, transient and terminal responses, missed timers and offline sync.
+- Pagination tests covered multiple pages, Unicode continuations and rejected cross-batch cursors. The reader refused a cancelled lease and an epoch change between access checks. The index tests covered edits, revocations, deletion, archived, muted and restricted chats, pause, expiry and unchanged read receipts.
+- A simulated HTTPS receiver checked the challenge, repeated subscriptions, key rotation, signed delivery, redaction, cancellation, health isolation and device replacement. Test callbacks never went to a remote endpoint.
+- An in-memory rehearsal on a protected index copy applied the schema twice. SQLite integrity and foreign-key checks passed before and after deployment. The temporary copy was removed.
+- The running NixOS system and boot profile both use generation 15. `./scripts/check-service --features` and `./scripts/check-push` passed. Read-only validation against the linked device accepted eligible DM, group, quoted-reply and digest scopes and rejected unauthorized scope combinations. These probes left the queue unchanged.
+- The tunnel reconnected after activation. After an initial connection error, ChatGPT's plugin returned a successful constant expression and a healthy 0.6.0 report, with the original outage subscription intact. The release started with no message watches. A live message callback and Dot read still require a user-selected watch.
+
+See [message watches](PUSH.md) for user testing and [monitoring](MONITORING.md) to distinguish callback acceptance from a subsequent read.
+
 ## December 16, 2026 · 0.5.0
 
 `WA_TEST_MEMORY=1 ./scripts/check` passed module verification, Go vet and 42 top-level tests, including the Linux sandbox and memory checks. Counting subtests gives 80 passing entries. The Go race detector passed all nine tested command and internal packages. The Chromium attachment-card test verified three chunks and a filename, and rejected a corrupt file.

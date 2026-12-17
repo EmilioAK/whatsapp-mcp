@@ -81,6 +81,11 @@ func (s *service) controls() http.Handler {
 		linked := s.linked
 		s.mu.Unlock()
 		if linked {
+			if s.Push != nil {
+				if stats, err := s.Push.Stats(r.Context()); err == nil {
+					info["messagePush"] = stats
+				}
+			}
 			if voice, err := s.VoiceReport(r.Context()); err == nil {
 				info["voicePending"] = voice.Queued
 				info["voiceComplete"] = voice.Done
@@ -148,6 +153,9 @@ func (s *service) controls() http.Handler {
 			return
 		}
 		s.epoch = token()
+		if s.Push != nil {
+			s.Push.Pause(s.paused)
+		}
 		notifyChange()
 		w.WriteHeader(204)
 	})

@@ -21,6 +21,7 @@ import (
 
 	"example.local/whatsapp-mcp/internal/link"
 	"example.local/whatsapp-mcp/internal/phone"
+	"example.local/whatsapp-mcp/internal/push"
 	"github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
@@ -71,6 +72,9 @@ func decodeInput(w http.ResponseWriter, r *http.Request, x any, limit int64) boo
 func (s *service) bridgeHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
+	if s.Push != nil {
+		mux.HandleFunc("POST /message-batch", s.messageBatch)
+	}
 	s.files(mux)
 	mux.HandleFunc("POST /state", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(s.access())
@@ -102,6 +106,16 @@ func (s *service) bridgeHandler() http.Handler {
 }
 
 func (s *service) event(event any) {
+	if s.Push != nil {
+		switch event.(type) {
+		case *events.OfflineSyncPreview:
+			s.Push.OfflineSync(true)
+		case *events.OfflineSyncCompleted:
+			s.Push.OfflineSync(false)
+		case *events.Disconnected, events.PermanentDisconnect:
+			s.Push.Wake()
+		}
+	}
 	switch event.(type) {
 	case *events.Connected:
 		defer notifyChange()
@@ -278,6 +292,19 @@ func run() error {
 	cli.InitialAutoReconnect = len(devices) > 0
 	_, pauseErr := os.Stat(pausedFile)
 	s := &service{Bridge: &phone.Bridge{Client: cli, Index: index}, epoch: token(), ctx: ctx, phase: "unlinked", linked: len(devices) > 0, paused: !os.IsNotExist(pauseErr), writes: make(chan struct{}, 1)}
+	var eventSocket net.Listener
+	if os.Getenv("WA_MESSAGE_PUSH") == "1" {
+		eventSocket, err = messageListener()
+		if err != nil {
+			return err
+		}
+		defer eventSocket.Close()
+		s.Push, err = push.Open(ctx, index.DB, time.Now)
+		if err != nil {
+			return fmt.Errorf("message inbox initialization: %T", err)
+		}
+		s.Push.Pause(s.paused)
+	}
 	if s.linked {
 		s.phase = "reconnecting"
 	}
@@ -298,7 +325,7 @@ func run() error {
 		return err
 	}
 	defer admin.Close()
-	done := make(chan error, 2)
+	done := make(chan error, 3)
 	serve := func(l net.Listener, h http.Handler) {
 		srv := http.Server{Handler: h, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 28 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0)}
 		done <- srv.Serve(l)
@@ -311,6 +338,10 @@ func run() error {
 	defer func() { cancel(); workers.Wait() }()
 	go serve(bridge, s.bridgeHandler())
 	go serve(admin, s.controls())
+	if eventSocket != nil {
+		workers.Go(s.runRetention)
+		go serve(eventSocket, s.Push.Handler(func() string { return s.access().Epoch }))
+	}
 	log.Print("Device service ready, private controls on loopback")
 	if s.linked {
 		if err := cli.ConnectContext(ctx); err != nil {

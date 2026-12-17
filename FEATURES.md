@@ -1,9 +1,10 @@
 # WhatsApp tools on the VPS
 
-Use the green WhatsApp plugin in a new chat. If an older session still shows only four tools, open [WhatsApp settings](https://chatgpt.com/settings/plugins-settings) and refresh the tool list.
+Use the green WhatsApp plugin in a new chat. If the batch reader or either event is missing, open [WhatsApp settings](https://chatgpt.com/settings/plugins-settings) and refresh the tool list.
 
 | Tool | Purpose |
 | --- | --- |
+| `read_message_batch` | Read up to six matching items from one [message event](PUSH.md) without sending read receipts |
 | `execute` | Read-only local JavaScript over the device's synced history |
 | `download_attachment` | Metadata, download card or verified file chunks |
 | `stage_attachment` | Prepare an uploaded ChatGPT file for a later send |
@@ -12,6 +13,8 @@ Use the green WhatsApp plugin in a new chat. If an older session still shows onl
 | `schedule_message` | Create or manage a future WhatsApp send on the VPS |
 | `list_schedules` | Inspect the queue, recent history and issues |
 | `health` | Operational status without conversation contents |
+
+The plugin also advertises `whatsapp.health_changed` and `whatsapp.messages_ready`. The latter supports an exact DM, a one-time next message, a quoted reply, group mentions and replies, or an explicitly requested hourly DM digest. [Choose a watch](PUSH.md).
 
 ## Find a document
 

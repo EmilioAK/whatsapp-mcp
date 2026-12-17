@@ -25,6 +25,22 @@ A separate `wa-events` service handles [MCP Events](https://developers.openai.co
 
 Explicit logout, pairing required, index failure and low disk space trigger the outage transition on detection. Other failures have a 65-second grace period. Recovery closes the incident. Pausing healthy account access is a separate state. The health report and alert subscription remain available during that pause. Event delivery needs a verified subscription and connectivity from the VPS to OpenAI. A separate [scheduled check](https://help.openai.com/en/articles/10291617-scheduled-tasks-in-chatgpt) running in the cloud covers failures that prevent the machine itself from reaching ChatGPT.
 
+## Message watches
+
+Run `./scripts/check-push` for a connected, unpaused device. It checks private socket permissions, MCP 2.0 discovery and validation, without creating a watch or sending a test notification. `./scripts/check-service` also checks the previous MCP discovery protocol. The private control page displays aggregate watch and batch counts. Pausing stops new intake, notifications and reads while preserving existing unexpired work. Health checks continue.
+
+| Health field | Interpretation |
+| --- | --- |
+| `events.subscriptions` | Active outage subscriptions only. A message watch cannot hide a missing outage subscription. |
+| `events.messageSubscriptions` and `phone.messagePush.watches` | Unexpired message leases at the callback worker and device. Allow a minute after changes for reconciliation. Subtract `consumedOneShots` to count watches still accepting messages. |
+| `events.messageDeliveryReady` | The event worker reconciled with the device's private socket. This does not test the external callback. |
+| `phone.messagePush.pendingMessages` and `oldestPendingSeconds` | Outstanding references and age. An hourly digest may wait for the next hour. A busy chat may wait up to the rate limit. |
+| `acceptedBatches` and `acceptedUnreadBatches` under `phone.messagePush` | Retained callbacks acknowledged by the receiver and the subset without a batch read. Neither proves a user notification. |
+| `retryingBatches`, `failedBatches` and `expiredMessagesTotal` under `phone.messagePush` | Repeated attempts, retained terminal failures and stale undelivered references removed by cleanup. The expiry counter persists for that archive. |
+| `events.lastMessageDelivery` and `lastMessageFailure` | Last acceptance and last failed attempt or lost device scope. Missing timestamps mean no such observation has been recorded. |
+
+For `message_push_unavailable`, check `wa-sync.socket`, `wa-sync.service` and `wa-events.service`. A task with accepted, unread batches may need a plugin rescan or a check of its tool permissions. See [delivery behavior](PUSH.md). Keep registry contents and URLs out of logs.
+
 ## Dot tasks
 
 The personal workspace has three independent checks, configured on 16 December 2026.

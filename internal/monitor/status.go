@@ -13,10 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"example.local/whatsapp-mcp/internal/push"
 )
 
 const (
-	Version   = "0.5.0"
+	Version   = "0.6.0"
 	File      = "/run/wa-watch/health.json"
 	Socket    = "/run/wa-events/notify.sock"
 	EventName = "whatsapp.health_changed"
@@ -24,27 +26,33 @@ const (
 )
 
 type Phone struct {
-	VoicePending     int    `json:"voicePending,omitempty"`
-	VoiceComplete    int    `json:"voiceComplete,omitempty"`
-	VoiceUnavailable int    `json:"voiceUnavailable,omitempty"`
-	VoiceIssue       string `json:"voiceIssue,omitempty"`
-	ScheduleReview   int    `json:"scheduleReview,omitempty"`
-	OutboxFailed     bool   `json:"outboxFailed,omitempty"`
-	Phase            string `json:"phase"`
-	Authenticated    bool   `json:"authenticated"`
-	Connected        bool   `json:"connected"`
-	Paused           bool   `json:"paused"`
-	DatabaseOK       bool   `json:"databaseOK"`
-	SyncFailed       bool   `json:"syncFailed"`
-	KeepAliveFailed  bool   `json:"keepAliveFailed"`
-	LastIndexWrite   string `json:"lastIndexWrite,omitempty"`
-	Whatsmeow        string `json:"whatsmeowVersion"`
+	Inbox            *push.Stats `json:"messagePush,omitempty"`
+	InboxFailed      bool        `json:"messagePushFailed,omitempty"`
+	VoicePending     int         `json:"voicePending,omitempty"`
+	VoiceComplete    int         `json:"voiceComplete,omitempty"`
+	VoiceUnavailable int         `json:"voiceUnavailable,omitempty"`
+	VoiceIssue       string      `json:"voiceIssue,omitempty"`
+	ScheduleReview   int         `json:"scheduleReview,omitempty"`
+	OutboxFailed     bool        `json:"outboxFailed,omitempty"`
+	Phase            string      `json:"phase"`
+	Authenticated    bool        `json:"authenticated"`
+	Connected        bool        `json:"connected"`
+	Paused           bool        `json:"paused"`
+	DatabaseOK       bool        `json:"databaseOK"`
+	SyncFailed       bool        `json:"syncFailed"`
+	KeepAliveFailed  bool        `json:"keepAliveFailed"`
+	LastIndexWrite   string      `json:"lastIndexWrite,omitempty"`
+	Whatsmeow        string      `json:"whatsmeowVersion"`
 }
 type Delivery struct {
-	Active      int    `json:"subscriptions"`
-	Pending     int    `json:"pending"`
-	LastSuccess string `json:"lastDelivery,omitempty"`
-	LastFailure string `json:"lastFailure,omitempty"`
+	Messages       int    `json:"messageSubscriptions"`
+	MessageReady   bool   `json:"messageDeliveryReady"`
+	LastMessage    string `json:"lastMessageDelivery,omitempty"`
+	MessageFailure string `json:"lastMessageFailure,omitempty"`
+	Active         int    `json:"subscriptions"`
+	Pending        int    `json:"pending"`
+	LastSuccess    string `json:"lastDelivery,omitempty"`
+	LastFailure    string `json:"lastFailure,omitempty"`
 }
 type Report struct {
 	Status        string   `json:"status"`

@@ -86,6 +86,9 @@ func (c *Client) call(ctx context.Context, route string, body any, dest any) err
 		return Closed
 	}
 	var max int64 = 4096
+	if route == "message-batch" {
+		max = 32 << 10
+	}
 	if route == "schedules" || route == "schedule" {
 		max = 512 << 10
 	}

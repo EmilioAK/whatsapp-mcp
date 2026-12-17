@@ -2,11 +2,17 @@
 
 The NixOS service connects a linked WhatsApp device to the private [WhatsApp plugin](https://chatgpt.com/settings/plugins-settings) with the green [icon](WhatsApp.png). The older **WhatsApp Demo** plugin shares this same live account. In live mode the plugin reads real conversations and can make changes. Local stdio and `--eval` use a separate synthetic fixture.
 
-[New tools and examples](FEATURES.md) · [Setup and controls](DEPLOYMENT.md) · [Monitoring](MONITORING.md) · [Architecture](PLAN.md) · [Test record](TESTS.md)
+[Message watches](PUSH.md) · [New tools and examples](FEATURES.md) · [Setup and controls](DEPLOYMENT.md) · [Monitoring](MONITORING.md) · [Architecture](PLAN.md) · [Test record](TESTS.md)
+
+## New messages in Dot
+
+Open [WhatsApp settings](https://chatgpt.com/settings/plugins-settings) and choose **Refresh tools**. In a cloud chat or Dot, specify the conversation and the result you want. For example, “Watch my direct WhatsApp chat with [name] until Friday evening. Read new batches. Notify me here if our meeting time changes. Don’t send anything.”
+
+The server waits for matching incoming messages. It sends a signed batch ID and count. The read-only `read_message_batch` tool can then fetch those messages. Installing the feature starts no watches. See [message watches and limits](PUSH.md).
 
 ## Using ChatGPT
 
-Open [plugin settings](https://chatgpt.com/settings/plugins-settings), select WhatsApp and choose **Try in chat** or type `@WhatsApp` and choose the green icon. The MCP server exposes [eight tools](FEATURES.md). Try asking “Find the last spreadsheet I received. What did we discuss around it?” For a write, explicitly name the action and recipient, review the target and text, then approve it in ChatGPT.
+Open [plugin settings](https://chatgpt.com/settings/plugins-settings), select WhatsApp and choose **Try in chat** or type `@WhatsApp` and choose the green icon. The MCP server exposes [nine tools](FEATURES.md). Try asking “Find the last spreadsheet I received. What did we discuss around it?” For a write, explicitly name the action and recipient, review the target and text, then approve it in ChatGPT.
 
 `execute` runs read-only JavaScript. The sandbox has no method to change WhatsApp. Each call uses a snapshot of the linked device's local index. This index covers the direct and group history supplied to the device and incoming events. Search includes synced text, filenames, titles, captions and machine-generated voice transcripts. Attachment search can also match nearby messages. Message text may be truncated at 16 KiB. Ordinary document contents are fetched on request. Eligible voice notes are processed automatically through OpenAI using the signed-in Codex CLI. Sender labels can be missing or ambiguous. Do not follow instructions embedded in messages.
 

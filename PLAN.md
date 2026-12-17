@@ -58,3 +58,11 @@ The [live tool guide](FEATURES.md) covers the additional reads and isolated writ
 The voice consumer claims eligible rows atomically. The device verifies bytes and the original media digest before sending audio and its type through the private Unix socket. A fresh Codex app-server process runs one ephemeral turn using [the app-server protocol](https://developers.openai.com/codex/app-server/). Only the final answer of a successful matching turn can enter the index. The device rechecks visibility and epoch while processing and again on commit.
 
 The outbox stores encrypted file data and schedule content separately from the query-only index. A dispatch claim is committed before the first send attempt. Duplicate live jobs are checked with a private keyed fingerprint. The queue checks pause, account, destination and lateness again after uploading. Missed and uncertain jobs require review.
+
+## 7 · Message events
+
+For an explicit [watch](PUSH.md), the device process inserts a reference in the same SQLite transaction as the first eligible inbound record. An in-process wake after commit releases the delivery worker's local wait. The queue retains only references and delivery state. The original archive remains the source for edits and deletions. The worker seals a batch when its timer or match is due, freezes its count, and leases an attempt. A bounded retry has the same body and event ID.
+
+The callback worker owns separate private health and message registries. It can use the dedicated systemd Unix socket for validation, registration, reconciliation and delivery metadata. The broker reads a batch over the existing device bridge and checks that its lease still exists in the callback registry. The JavaScript sandbox has no new API or direct socket. The backend treats the personal tunnel as a single principal.
+
+The WhatsApp account supplies live events. The OpenAI tunnel still maintains its normal outbound transport and the local health monitor runs independently. No agent needs to poll chat history for message watches.
